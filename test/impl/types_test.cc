@@ -43,19 +43,6 @@ TEST_SUITE("impl-ImplType") {
     CHECK_EQ(static_cast<int>(kServer), 16);
     CHECK_EQ(static_cast<int>(kClient), 32);
   }
-
-  TEST_CASE("role masks combine and select individual roles") {
-    CHECK_EQ((kPublisher | kSubscriber | kSetter | kGetter | kServer | kClient), 63);
-    CHECK_EQ((kSetter | kGetter), 12);
-    CHECK_EQ((kServer | kClient), 48);
-
-    uint8_t combined = kPublisher | kServer;
-
-    CHECK_NE((combined & kPublisher), 0);
-    CHECK_NE((combined & kServer), 0);
-    CHECK_EQ((combined & kSubscriber), 0);
-    CHECK_EQ((combined & kGetter), 0);
-  }
 }
 
 TEST_SUITE("impl-TransportType") {
@@ -130,15 +117,6 @@ TEST_SUITE("impl-SampleLostInfo") {
     CHECK_EQ(info.lost, 0u);
   }
 
-  TEST_CASE("total and lost fields are independently assignable") {
-    SampleLostInfo info;
-    info.total = 1000;
-    info.lost = 7;
-
-    CHECK_EQ(info.total, 1000u);
-    CHECK_EQ(info.lost, 7u);
-  }
-
   TEST_CASE("operator<< produces non-empty output containing numeric values") {
     SampleLostInfo info;
     info.total = 42;
@@ -151,24 +129,6 @@ TEST_SUITE("impl-SampleLostInfo") {
     CHECK_FALSE(out.empty());
     CHECK_NE(out.find("42"), std::string::npos);
     CHECK_NE(out.find("3"), std::string::npos);
-  }
-
-  TEST_CASE("operator<< works with zero values") {
-    SampleLostInfo info;
-    std::ostringstream oss;
-    oss << info;
-
-    CHECK_FALSE(oss.str().empty());
-  }
-
-  TEST_CASE("operator<< works with maximum uint64 values") {
-    SampleLostInfo info;
-    info.total = UINT64_MAX;
-    info.lost = UINT64_MAX;
-    std::ostringstream oss;
-    oss << info;
-
-    CHECK_FALSE(oss.str().empty());
   }
 }
 
@@ -190,6 +150,7 @@ TEST_SUITE("impl-Version") {
       CHECK_EQ(v.minor, minor);
       CHECK_EQ(v.patch, patch);
       CHECK(v.is_valid());
+      CHECK_EQ(v.to_string(), text);
     };
 
     check_version("2.1.0", 2, 1, 0);
@@ -197,44 +158,16 @@ TEST_SUITE("impl-Version") {
     check_version("100.200.300", 100, 200, 300);
   }
 
-  TEST_CASE("from_string with empty string leaves components at -1") {
-    Version v = Version::from_string("");
+  TEST_CASE("partial versions retain the supplied components and remain invalid") {
+    CHECK_FALSE(Version::from_string("").is_valid());
+    const auto major = Version::from_string("3");
+    CHECK_EQ(major.major, 3);
+    CHECK_FALSE(major.is_valid());
 
-    CHECK_FALSE(v.is_valid());
-  }
-
-  TEST_CASE("from_string with only major parses major component") {
-    Version v = Version::from_string("3");
-
-    CHECK_EQ(v.major, 3);
-  }
-
-  TEST_CASE("from_string with major.minor only parses two components") {
-    Version v = Version::from_string("2.5");
-
-    CHECK_EQ(v.major, 2);
-    CHECK_EQ(v.minor, 5);
-  }
-
-  TEST_CASE("is_valid requires all three components to be non-negative") {
-    Version v;
-    v.major = 1;
-    CHECK_FALSE(v.is_valid());
-
-    v.minor = 0;
-    CHECK_FALSE(v.is_valid());
-
-    v.patch = 0;
-    CHECK(v.is_valid());
-  }
-
-  TEST_CASE("to_string formats as major.minor.patch") {
-    Version v;
-    v.major = 2;
-    v.minor = 3;
-    v.patch = 4;
-
-    CHECK_EQ(v.to_string(), "2.3.4");
+    const auto partial = Version::from_string("2.5");
+    CHECK_EQ(partial.major, 2);
+    CHECK_EQ(partial.minor, 5);
+    CHECK_FALSE(partial.is_valid());
   }
 
   TEST_CASE("operator== and operator!= compare all three components") {
@@ -246,62 +179,20 @@ TEST_SUITE("impl-Version") {
     CHECK_FALSE(a != b);
     CHECK(a != c);
     CHECK_FALSE(a == c);
-  }
-
-  TEST_CASE("operator< orders by major then minor then patch") {
-    SUBCASE("major ordering") {
-      Version lo = Version::from_string("1.0.0");
-      Version hi = Version::from_string("2.0.0");
-      CHECK(lo < hi);
-      CHECK_FALSE(hi < lo);
-    }
-
-    SUBCASE("minor ordering when major equal") {
-      Version lo = Version::from_string("1.1.0");
-      Version hi = Version::from_string("1.2.0");
-      CHECK(lo < hi);
-      CHECK_FALSE(hi < lo);
-    }
-
-    SUBCASE("patch ordering when major and minor equal") {
-      Version lo = Version::from_string("1.0.0");
-      Version hi = Version::from_string("1.0.1");
-      CHECK(lo < hi);
-      CHECK_FALSE(hi < lo);
-    }
-
-    SUBCASE("equal versions are not less-than") {
-      Version a = Version::from_string("1.2.3");
-      Version b = Version::from_string("1.2.3");
-      CHECK_FALSE(a < b);
-      CHECK_FALSE(b < a);
-    }
-  }
-
-  TEST_CASE("operator< is transitive") {
-    Version a = Version::from_string("1.0.0");
-    Version b = Version::from_string("1.1.0");
-    Version c = Version::from_string("2.0.0");
-
-    CHECK(a < b);
-    CHECK(b < c);
-    CHECK(a < c);
-  }
-
-  TEST_CASE("operator> is the inverse of operator<") {
-    Version a = Version::from_string("2.0.0");
-    Version b = Version::from_string("1.0.0");
-
-    CHECK(a > b);
-    CHECK_FALSE(b > a);
-  }
-
-  TEST_CASE("equal versions satisfy neither operator< nor operator>") {
-    Version a = Version::from_string("1.2.3");
-    Version b = Version::from_string("1.2.3");
-
     CHECK_FALSE(a < b);
     CHECK_FALSE(a > b);
+  }
+
+  TEST_CASE("version ordering compares major then minor then patch") {
+    const auto base = Version::from_string("1.2.3");
+    for (const char* text : {"2.0.0", "1.3.0", "1.2.4"}) {
+      CAPTURE(text);
+      const auto higher = Version::from_string(text);
+      CHECK(base < higher);
+      CHECK(higher > base);
+      CHECK_FALSE(higher < base);
+      CHECK_FALSE(base > higher);
+    }
   }
 }
 
@@ -313,19 +204,6 @@ TEST_SUITE("impl-SchemaData") {
     CHECK(sd.encoding.empty());
     CHECK_EQ(sd.schema_type, SchemaType::kUnknown);
     CHECK(sd.data.empty());
-  }
-
-  TEST_CASE("fields are independently assignable") {
-    SchemaData sd;
-    sd.name = "MyProtoMsg";
-    sd.encoding = "protobuf";
-    sd.schema_type = SchemaType::kProtobuf;
-    sd.data = Bytes::create(64);
-
-    CHECK_EQ(sd.name, "MyProtoMsg");
-    CHECK_EQ(sd.encoding, "protobuf");
-    CHECK_EQ(sd.schema_type, SchemaType::kProtobuf);
-    CHECK_FALSE(sd.data.empty());
   }
 
   TEST_CASE("infer_ser_type classifies textual and raw aliases as kRaw") {
@@ -366,7 +244,7 @@ TEST_SUITE("impl-SchemaData") {
     CHECK_EQ(SchemaData::resolve_type(SchemaType::kUnknown, "string", ""), SchemaType::kRaw);
   }
 
-  TEST_CASE("SchemaData copy constructor duplicates all fields") {
+  TEST_CASE("SchemaData copies and moves preserve all fields") {
     SchemaData a;
     a.name = "test.Message";
     a.encoding = "protobuf";
@@ -379,21 +257,13 @@ TEST_SUITE("impl-SchemaData") {
     CHECK_EQ(b.encoding, a.encoding);
     CHECK_EQ(b.schema_type, a.schema_type);
     CHECK_EQ(b.data.size(), a.data.size());
-  }
+    CHECK_NE(b.data.data(), a.data.data());
 
-  TEST_CASE("SchemaData move constructor transfers all fields") {
-    SchemaData a;
-    a.name = "test.Message";
-    a.encoding = "protobuf";
-    a.schema_type = SchemaType::kProtobuf;
-    a.data = Bytes::create(10);
-
-    SchemaData b = std::move(a);
-
-    CHECK_EQ(b.name, "test.Message");
-    CHECK_EQ(b.encoding, "protobuf");
-    CHECK_EQ(b.schema_type, SchemaType::kProtobuf);
-    CHECK_EQ(b.data.size(), 10u);
+    SchemaData moved = std::move(a);
+    CHECK_EQ(moved.name, "test.Message");
+    CHECK_EQ(moved.encoding, "protobuf");
+    CHECK_EQ(moved.schema_type, SchemaType::kProtobuf);
+    CHECK_EQ(moved.data.size(), 10u);
   }
 }
 

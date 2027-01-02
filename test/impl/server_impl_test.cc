@@ -41,23 +41,12 @@ class TestServer : public ServerImpl {
 };
 
 TEST_SUITE("impl-ServerImpl") {
-  TEST_CASE("constructor sets kServer role") {
+  TEST_CASE("base server role and initial state") {
     TestServer srv;
-
     CHECK_EQ(srv.impl_type, kServer);
-  }
-
-  TEST_CASE("public flags default to false") {
-    TestServer srv;
-
     CHECK_FALSE(srv.is_listened);
     CHECK_FALSE(srv.is_resp_type);
     CHECK_FALSE(srv.is_sync_type);
-  }
-
-  TEST_CASE("has_clients returns false by default") {
-    TestServer srv;
-
     CHECK_FALSE(srv.has_clients());
   }
 

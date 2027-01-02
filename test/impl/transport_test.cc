@@ -42,70 +42,17 @@ struct TrivialTransport final : public Transport {
 }  // namespace
 
 TEST_SUITE("impl-Transport") {
-  TEST_CASE("default is_valid returns false") {
+  TEST_CASE("default transport state and role changes on successive parses") {
     TrivialTransport transport;
     CHECK_FALSE(transport.is_valid());
-  }
-
-  TEST_CASE("default get_transport_type returns kUnknown") {
-    TrivialTransport transport;
     CHECK_EQ(transport.get_transport_type(), TransportType::kUnknown);
-  }
-
-  TEST_CASE("default get_impl_type returns kUnknownImplType before parse") {
-    TrivialTransport transport;
     CHECK_EQ(transport.get_impl_type(), kUnknownImplType);
-  }
-
-  TEST_CASE("hash_code initialises to zero") {
-    TrivialTransport transport;
     CHECK_EQ(transport.hash_code, 0u);
-  }
 
-  TEST_CASE("hash_code is writable") {
-    TrivialTransport transport;
-    transport.hash_code = 0xCAFEBABEu;
-    CHECK_EQ(transport.hash_code, 0xCAFEBABEu);
-  }
-
-  TEST_CASE("parse caches the requested impl_type") {
-    SUBCASE("kPublisher") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kPublisher));
-      CHECK_EQ(transport.get_impl_type(), kPublisher);
+    for (auto role : {kPublisher, kSubscriber, kSetter, kGetter, kServer, kClient}) {
+      REQUIRE(transport.parse(role));
+      CHECK_EQ(transport.get_impl_type(), role);
     }
-    SUBCASE("kSubscriber") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kSubscriber));
-      CHECK_EQ(transport.get_impl_type(), kSubscriber);
-    }
-    SUBCASE("kSetter") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kSetter));
-      CHECK_EQ(transport.get_impl_type(), kSetter);
-    }
-    SUBCASE("kGetter") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kGetter));
-      CHECK_EQ(transport.get_impl_type(), kGetter);
-    }
-    SUBCASE("kServer") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kServer));
-      CHECK_EQ(transport.get_impl_type(), kServer);
-    }
-    SUBCASE("kClient") {
-      TrivialTransport transport;
-      REQUIRE(transport.parse(kClient));
-      CHECK_EQ(transport.get_impl_type(), kClient);
-    }
-  }
-
-  TEST_CASE("successive parse calls update the cached impl_type to the latest") {
-    TrivialTransport transport;
-    REQUIRE(transport.parse(kPublisher));
-    REQUIRE(transport.parse(kServer));
-    CHECK_EQ(transport.get_impl_type(), kServer);
   }
 
   TEST_CASE("PropertiesMap is std::map of string to string") {

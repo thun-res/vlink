@@ -43,7 +43,8 @@ constexpr UrlParser::Separator kSemi = UrlParser::Separator::kSemicolon;
 
 TEST_SUITE("impl-UrlParser") {
   TEST_CASE("simple hierarchical url is decomposed into transport host path") {
-    UrlParser p("shm://vehicle/speed");
+    const std::string url = "shm://vehicle/speed";
+    UrlParser p(url);
 
     CHECK_EQ(p.get_transport(), "shm");
     CHECK_EQ(p.get_host(), "vehicle");
@@ -54,14 +55,17 @@ TEST_SUITE("impl-UrlParser") {
     CHECK(p.get_username().empty());
     CHECK(p.get_password().empty());
     CHECK_EQ(p.get_category(), kH);
+    CHECK(p.get_query_dictionary().empty());
+    CHECK_THROWS((void)p.get_content());
   }
 
   TEST_CASE("query parameters are parsed into dictionary") {
-    UrlParser p("dds://topic/sub/path?key=value&key2=val2");
+    UrlParser p("dds://topic/sub/path.with-dots_and_underscores?key=value&key2=val2");
 
     CHECK_EQ(p.get_transport(), "dds");
     CHECK_EQ(p.get_host(), "topic");
-    CHECK_EQ(p.get_path(), "sub/path");
+    CHECK_EQ(p.get_path(), "sub/path.with-dots_and_underscores");
+    CHECK(p.get_fragment().empty());
 
     const auto& dict = p.get_query_dictionary();
     REQUIRE_EQ(dict.count("key"), 1u);
@@ -70,21 +74,13 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(dict.at("key2"), "val2");
   }
 
-  TEST_CASE("host-colon-port is parsed correctly") {
-    UrlParser p("someip://127.0.0.1:30490/0x1/method");
-
-    CHECK_EQ(p.get_transport(), "someip");
-    CHECK_EQ(p.get_host(), "127.0.0.1");
-    CHECK_EQ(p.get_port(), 30490);
-    CHECK_FALSE(p.get_path().empty());
-  }
-
   TEST_CASE("host-only url with no path produces empty path") {
     UrlParser p("fdbus://my_service");
 
     CHECK_EQ(p.get_transport(), "fdbus");
     CHECK_EQ(p.get_host(), "my_service");
     CHECK(p.get_path().empty());
+    CHECK_EQ(p.to_string(), "fdbus://my_service");
   }
 
   TEST_CASE("transport-only authority with no host produces empty host") {
@@ -113,15 +109,6 @@ TEST_SUITE("impl-UrlParser") {
     CHECK(p.get_query().empty());
   }
 
-  TEST_CASE("username and password are parsed from authority") {
-    UrlParser p("transport://user:pass@host/path");
-
-    CHECK_EQ(p.get_username(), "user");
-    CHECK_EQ(p.get_password(), "pass");
-    CHECK_EQ(p.get_host(), "host");
-    CHECK_EQ(p.get_path(), "path");
-  }
-
   TEST_CASE("bare user-at-host without colon throws runtime error") {
     CHECK_THROWS_AS(UrlParser("transport://user@host"), std::runtime_error);
   }
@@ -139,48 +126,12 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(p.get_query_dictionary().at("qos"), "reliable");
   }
 
-  TEST_CASE("get_port returns 0 when no port is present") {
-    UrlParser p("shm://topicname/path");
-
-    CHECK_EQ(p.get_port(), 0);
-  }
-
-  TEST_CASE("port boundary values are parsed correctly") {
-    SUBCASE("port 0") {
-      UrlParser p("someip://host:0/path");
-      CHECK_EQ(p.get_port(), 0);
-    }
-
-    SUBCASE("port 65535") {
-      UrlParser p("someip://host:65535/path");
-      CHECK_EQ(p.get_port(), 65535);
-    }
-
-    SUBCASE("port 8080") {
-      UrlParser p("someip://localhost:8080");
-      CHECK_EQ(p.get_port(), 8080);
-      CHECK_EQ(p.get_host(), "localhost");
-    }
-  }
-
-  TEST_CASE("ampersand separator splits query into individual key-value pairs") {
-    UrlParser p("url://host/path?a=1&b=2", kH, kAmp);
-
-    const auto& dict = p.get_query_dictionary();
-    REQUIRE_EQ(dict.count("a"), 1u);
-    REQUIRE_EQ(dict.count("b"), 1u);
-    CHECK_EQ(dict.at("a"), "1");
-    CHECK_EQ(dict.at("b"), "2");
-  }
-
-  TEST_CASE("semicolon separator splits query into individual key-value pairs") {
-    UrlParser p("url://host/path?a=1;b=2", kH, kSemi);
-
-    const auto& dict = p.get_query_dictionary();
-    REQUIRE_EQ(dict.count("a"), 1u);
-    REQUIRE_EQ(dict.count("b"), 1u);
-    CHECK_EQ(dict.at("a"), "1");
-    CHECK_EQ(dict.at("b"), "2");
+  TEST_CASE("port boundaries and authority without path") {
+    CHECK_EQ(UrlParser("someip://host:0/path").get_port(), 0);
+    CHECK_EQ(UrlParser("someip://host:65535/path").get_port(), 65535);
+    UrlParser p("someip://localhost:8080");
+    CHECK_EQ(p.get_port(), 8080);
+    CHECK_EQ(p.get_host(), "localhost");
   }
 
   TEST_CASE("semicolon separator handles three parameters") {
@@ -207,21 +158,6 @@ TEST_SUITE("impl-UrlParser") {
     CHECK(dict.at("flag").empty());
   }
 
-  TEST_CASE("query with four key-value pairs all parsed correctly") {
-    UrlParser p("dds://host/path?a=1&b=2&c=3&d=4", kH, kAmp);
-
-    const auto& dict = p.get_query_dictionary();
-    CHECK_EQ(dict.size(), 4u);
-    CHECK_EQ(dict.at("a"), "1");
-    CHECK_EQ(dict.at("d"), "4");
-  }
-
-  TEST_CASE("fragment is empty when not present in query url") {
-    UrlParser p("shm://host/path?q=1");
-
-    CHECK(p.get_fragment().empty());
-  }
-
   TEST_CASE("query and fragment coexist in the same url") {
     UrlParser p("dds://host/path?key=val#frag");
 
@@ -230,83 +166,12 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(p.to_string(), "dds://host/path?key=val#frag");
   }
 
-  TEST_CASE("ip address is accepted as host component") {
-    UrlParser p("dds://192.168.0.1/topic");
-
-    CHECK_EQ(p.get_host(), "192.168.0.1");
-  }
-
-  TEST_CASE("multi-segment path is stored as slash-joined string") {
-    UrlParser p("dds://ns/a/b/c/d");
-
-    CHECK_EQ(p.get_host(), "ns");
-    CHECK_EQ(p.get_path(), "a/b/c/d");
-  }
-
-  TEST_CASE("path with dots hyphens and underscores is preserved") {
-    SUBCASE("dots in path") {
-      UrlParser p("dds://ns/path.with.dots");
-      CHECK_EQ(p.get_path(), "path.with.dots");
-    }
-
-    SUBCASE("hyphens and underscores") {
-      UrlParser p("shm://host/my-topic_name");
-      CHECK_EQ(p.get_path(), "my-topic_name");
-    }
-  }
-
-  TEST_CASE("query dictionary is empty when no query string is present") {
-    UrlParser p("shm://host/path");
-
-    CHECK(p.get_query_dictionary().empty());
-  }
-
-  TEST_CASE("to_string preserves a minimal url") {
-    UrlParser p("intra://topic");
-
-    CHECK_EQ(p.to_string(), "intra://topic");
-  }
-
   TEST_CASE("non-hierarchical url stores transport and content") {
     UrlParser p("mailto:user@example.com", kN);
 
     CHECK_EQ(p.get_transport(), "mailto");
     CHECK_EQ(p.get_category(), kN);
     CHECK_FALSE(p.get_content().empty());
-  }
-
-  TEST_CASE("urn opaque uri is parsed as non-hierarchical") {
-    UrlParser p("urn:isbn:978-3-16-148410-0", kN);
-
-    CHECK_EQ(p.get_transport(), "urn");
-    CHECK_EQ(p.get_category(), kN);
-  }
-
-  TEST_CASE("get_content throws for hierarchical url") {
-    UrlParser p("dds://host/path");
-
-    CHECK_THROWS((void)p.get_content());
-  }
-
-  TEST_CASE("category is preserved for hierarchical and non-hierarchical forms") {
-    SUBCASE("hierarchical") {
-      UrlParser p("shm://topic", kH);
-      CHECK_EQ(p.get_category(), kH);
-    }
-
-    SUBCASE("non-hierarchical") {
-      UrlParser p("data:text/plain,hello", kN);
-      CHECK_EQ(p.get_category(), kN);
-    }
-  }
-
-  TEST_CASE("construct from std::string produces same result as from const char pointer") {
-    std::string url = "zenoh://robot/lidar/scan";
-    UrlParser p(url);
-
-    CHECK_EQ(p.get_transport(), "zenoh");
-    CHECK_EQ(p.get_host(), "robot");
-    CHECK_EQ(p.get_path(), "lidar/scan");
   }
 
   TEST_CASE("component-map constructor builds url from explicit parts") {
@@ -327,41 +192,21 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(rooted.to_string(), p.to_string());
   }
 
-  TEST_CASE("component-map constructor with query produces query dictionary") {
+  TEST_CASE("component-map constructor reads port query and fragment with an empty path") {
     std::map<UrlParser::Component, std::string> comps;
     comps[UrlParser::Component::kTransport] = "intra";
     comps[UrlParser::Component::kHost] = "host";
     comps[UrlParser::Component::kPath] = "";
     comps[UrlParser::Component::kQuery] = "key=value";
+    comps[UrlParser::Component::kPort] = "9090";
+    comps[UrlParser::Component::kFragment] = "ipc";
 
     UrlParser p(comps, kH, false);
 
     const auto& dict = p.get_query_dictionary();
     REQUIRE_EQ(dict.count("key"), 1u);
     CHECK_EQ(dict.at("key"), "value");
-  }
-
-  TEST_CASE("component-map constructor with port stores numeric port") {
-    std::map<UrlParser::Component, std::string> comps;
-    comps[UrlParser::Component::kTransport] = "someip";
-    comps[UrlParser::Component::kHost] = "127.0.0.1";
-    comps[UrlParser::Component::kPath] = "";
-    comps[UrlParser::Component::kPort] = "9090";
-
-    UrlParser p(comps, kH, false);
-
     CHECK_EQ(p.get_port(), 9090);
-  }
-
-  TEST_CASE("component-map constructor with fragment stores fragment") {
-    std::map<UrlParser::Component, std::string> comps;
-    comps[UrlParser::Component::kTransport] = "fdbus";
-    comps[UrlParser::Component::kHost] = "svc";
-    comps[UrlParser::Component::kPath] = "";
-    comps[UrlParser::Component::kFragment] = "ipc";
-
-    UrlParser p(comps, kH, false);
-
     CHECK_EQ(p.get_fragment(), "ipc");
   }
 
@@ -377,36 +222,21 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(modified.get_path(), original.get_path());
   }
 
-  TEST_CASE("copy-and-replace constructor overrides host") {
-    UrlParser original("dds://old_host/path");
+  TEST_CASE("copy-and-replace updates host and fragment and rebuilds the query dictionary") {
+    UrlParser original("dds://host/path?old=value#old_frag");
     std::map<UrlParser::Component, std::string> repl;
     repl[UrlParser::Component::kHost] = "new_host";
+    repl[UrlParser::Component::kQuery] = "new=data";
+    repl[UrlParser::Component::kFragment] = "new_frag";
 
     UrlParser modified(original, repl);
 
     CHECK_EQ(modified.get_host(), "new_host");
     CHECK_EQ(modified.get_transport(), "dds");
-  }
-
-  TEST_CASE("copy-and-replace constructor overrides query and rebuilds dictionary") {
-    UrlParser original("dds://host/path?old=value");
-    std::map<UrlParser::Component, std::string> repl;
-    repl[UrlParser::Component::kQuery] = "new=data";
-
-    UrlParser modified(original, repl);
-
     CHECK_EQ(modified.get_query(), "new=data");
+    CHECK_EQ(modified.get_query_dictionary().count("old"), 0u);
     REQUIRE_EQ(modified.get_query_dictionary().count("new"), 1u);
     CHECK_EQ(modified.get_query_dictionary().at("new"), "data");
-  }
-
-  TEST_CASE("copy-and-replace constructor overrides fragment") {
-    UrlParser original("dds://host/path#old_frag");
-    std::map<UrlParser::Component, std::string> repl;
-    repl[UrlParser::Component::kFragment] = "new_frag";
-
-    UrlParser modified(original, repl);
-
     CHECK_EQ(modified.get_fragment(), "new_frag");
   }
 

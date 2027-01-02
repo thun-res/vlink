@@ -80,24 +80,6 @@ void run_url_child_case(const std::string& name, Process::EnvironmentMap environ
 }  // namespace
 
 TEST_SUITE("impl-Url") {
-  TEST_CASE("construct from string stores the url in get_str") {
-    Url url("intra://test_topic");
-
-    CHECK_EQ(url.get_str(), "intra://test_topic");
-  }
-
-  TEST_CASE("get_target returns non-null for a supported url") {
-    Url url("intra://topic");
-
-    CHECK_NE(url.get_target(), nullptr);
-  }
-
-  TEST_CASE("get_transport_type returns kIntra for intra url") {
-    Url url("intra://topic");
-
-    CHECK_EQ(url.get_transport_type(), TransportType::kIntra);
-  }
-
   TEST_CASE("copy constructor produces independent object with same string") {
     Url original("intra://copy_test");
     Url copy(original);
@@ -156,73 +138,16 @@ TEST_SUITE("impl-Url") {
     CHECK_EQ(url.get_target(), target);
   }
 
-  TEST_CASE("parse kPublisher succeeds for intra url") {
-    Url url("intra://parse_test");
-
-    CHECK(url.parse(kPublisher));
-  }
-
-  TEST_CASE("parse kSubscriber succeeds for intra url") {
-    Url url("intra://parse_test");
-
-    CHECK(url.parse(kSubscriber));
-  }
-
-  TEST_CASE("parse kServer succeeds for intra url") {
-    Url url("intra://server_test");
-
-    CHECK(url.parse(kServer));
-  }
-
-  TEST_CASE("parse kClient succeeds for intra url") {
-    Url url("intra://client_test");
-
-    CHECK(url.parse(kClient));
-  }
-
-  TEST_CASE("parse kSetter succeeds for intra url") {
-    Url url("intra://setter_test");
-
-    CHECK(url.parse(kSetter));
-  }
-
-  TEST_CASE("parse kGetter succeeds for intra url") {
-    Url url("intra://getter_test");
-
-    CHECK(url.parse(kGetter));
-  }
-
-  TEST_CASE("is_valid returns true for intra url after parse") {
-    Url url("intra://valid_test");
-    url.parse(kPublisher);
-
-    CHECK(url.is_valid());
-  }
-
-  TEST_CASE("get_impl_type contains kPublisher bit after parsing as publisher") {
-    Url url("intra://impl_test");
-    url.parse(kPublisher);
-
-    CHECK_NE((url.get_impl_type() & kPublisher), 0);
-  }
-
-  TEST_CASE("get_str preserves url that contains query parameters") {
-    Url url("intra://topic?key=value");
-
-    CHECK_NE(url.get_str().find("intra://"), std::string::npos);
-  }
-
-  TEST_CASE("get_str preserves url with underscores in topic name") {
-    Url url("intra://topic_with_underscores");
-
-    CHECK_EQ(url.get_str(), "intra://topic_with_underscores");
-    CHECK_NE(url.get_target(), nullptr);
-  }
-
-  TEST_CASE("get_transport_type returns kIntra for intra url with multi-segment path") {
-    Url url("intra://ns/topic/sub");
-
-    CHECK_EQ(url.get_transport_type(), TransportType::kIntra);
+  TEST_CASE("intra urls preserve the address and parse each implementation role") {
+    for (auto role : {kPublisher, kSubscriber, kServer, kClient, kSetter, kGetter}) {
+      Url url("intra://ns/topic_name/sub?event=value");
+      CHECK_EQ(url.get_str(), "intra://ns/topic_name/sub?event=value");
+      REQUIRE_NE(url.get_target(), nullptr);
+      CHECK_EQ(url.get_transport_type(), TransportType::kIntra);
+      REQUIRE(url.parse(role));
+      CHECK(url.is_valid());
+      CHECK_EQ(url.get_impl_type(), role);
+    }
   }
 
   TEST_CASE("url stream output includes impl type and address") {
@@ -808,21 +733,6 @@ TEST_SUITE("impl-Url") {
 
   TEST_CASE("get_sort_index returns -1 for empty string") { CHECK_EQ(Url::get_sort_index(""), -1); }
 
-  TEST_CASE("get_sort_index returns non-negative for all known transports") {
-    CHECK_GE(Url::get_sort_index("intra://test"), 0);
-    CHECK_GE(Url::get_sort_index("dds://test"), 0);
-    CHECK_GE(Url::get_sort_index("zenoh://test"), 0);
-    CHECK_GE(Url::get_sort_index("someip://test"), 0);
-    CHECK_GE(Url::get_sort_index("ddsc://test"), 0);
-    CHECK_GE(Url::get_sort_index("fdbus://test"), 0);
-  }
-
-  TEST_CASE("get_sort_index assigns lower index to local transports than network transports") {
-    CHECK_LT(Url::get_sort_index("intra://topic"), Url::get_sort_index("dds://topic"));
-    CHECK_LT(Url::get_sort_index("shm://topic"), Url::get_sort_index("zenoh://topic"));
-    CHECK_LT(Url::get_sort_index("shm2://topic"), Url::get_sort_index("dds://topic"));
-  }
-
   TEST_CASE("get_sort_index maps each scheme to its transport index") {
     CHECK_EQ(Url::get_sort_index("intra://t"), static_cast<int>(TransportType::kIntra));
 #ifdef __ANDROID__
@@ -862,39 +772,17 @@ TEST_SUITE("impl-Url") {
   }
 #endif
 
-  TEST_CASE("kEnableEmpty is zero") { CHECK_EQ(Url::kEnableEmpty, 0); }
-
-  TEST_CASE("kEnableAll equals 0xFFFF") { CHECK_EQ(Url::kEnableAll, static_cast<uint16_t>(0xFFFF)); }
-
-  TEST_CASE("kEnableAll includes every individual transport flag") {
-    CHECK_NE((Url::kEnableAll & Url::kEnableIntra), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableShm), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableShm2), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableZenoh), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableDds), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableDdsc), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableDdsr), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableSomeip), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableVSomeip), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableMqtt), 0);
-    CHECK_NE((Url::kEnableAll & Url::kEnableFdbus), 0);
-  }
-
-  TEST_CASE("individual TransportEnableFlag values are pairwise distinct") {
-    CHECK_NE(Url::kEnableIntra, Url::kEnableShm);
-    CHECK_NE(Url::kEnableShm, Url::kEnableShm2);
-    CHECK_NE(Url::kEnableZenoh, Url::kEnableDds);
-    CHECK_NE(Url::kEnableDds, Url::kEnableDdsc);
-    CHECK_NE(Url::kEnableMqtt, Url::kEnableFdbus);
-  }
-
-  TEST_CASE("bitwise OR of individual flags selects only those transports") {
-    uint16_t combined = Url::kEnableIntra | Url::kEnableDds;
-
-    CHECK_NE((combined & Url::kEnableIntra), 0);
-    CHECK_NE((combined & Url::kEnableDds), 0);
-    CHECK_EQ((combined & Url::kEnableShm), 0);
-    CHECK_EQ((combined & Url::kEnableZenoh), 0);
+  TEST_CASE("each transport has a distinct nonempty enable flag") {
+    CHECK_EQ(Url::kEnableEmpty, 0);
+    CHECK_EQ(Url::kEnableAll, static_cast<uint16_t>(0xFFFF));
+    uint16_t used = 0;
+    for (auto flag :
+         {Url::kEnableIntra, Url::kEnableShm, Url::kEnableShm2, Url::kEnableZenoh, Url::kEnableDds, Url::kEnableDdsc,
+          Url::kEnableDdsr, Url::kEnableSomeip, Url::kEnableVSomeip, Url::kEnableMqtt, Url::kEnableFdbus}) {
+      CHECK_NE((Url::kEnableAll & flag), 0);
+      CHECK_EQ((used & flag), 0);
+      used |= flag;
+    }
   }
 }
 

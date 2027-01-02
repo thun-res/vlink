@@ -43,43 +43,19 @@ class TestGetterImpl : public GetterImpl {
 };
 
 TEST_SUITE("impl-GetterImpl") {
-  TEST_CASE("constructor sets kGetter impl_type") {
+  TEST_CASE("base getter defaults and unsupported latency tracking") {
     TestGetterImpl getter;
     CHECK_EQ(getter.impl_type, kGetter);
-  }
-
-  TEST_CASE("is_listened defaults to false") {
-    TestGetterImpl getter;
-    CHECK(getter.is_listened == false);
-  }
-
-  TEST_CASE("base set_latency_and_lost_enabled is a no-op") {
-    TestGetterImpl getter;
+    CHECK_FALSE(getter.is_listened);
+    CHECK_FALSE(getter.is_latency_and_lost_enabled());
+    getter.set_latency_and_lost_enabled(false);
+    CHECK_FALSE(getter.is_latency_and_lost_enabled());
     getter.set_latency_and_lost_enabled(true);
-    CHECK(getter.is_latency_and_lost_enabled() == false);
-  }
-
-  TEST_CASE("is_latency_and_lost_enabled returns false by default") {
-    TestGetterImpl getter;
-    CHECK(getter.is_latency_and_lost_enabled() == false);
-  }
-
-  TEST_CASE("get_latency returns zero by default") {
-    TestGetterImpl getter;
+    CHECK_FALSE(getter.is_latency_and_lost_enabled());
     CHECK_EQ(getter.get_latency(), 0);
-  }
-
-  TEST_CASE("get_lost returns zero-initialised SampleLostInfo by default") {
-    TestGetterImpl getter;
-    auto info = getter.get_lost();
+    const auto info = getter.get_lost();
     CHECK_EQ(info.total, 0u);
     CHECK_EQ(info.lost, 0u);
-  }
-
-  TEST_CASE("disabling latency tracking when it was never enabled is a no-op") {
-    TestGetterImpl getter;
-    getter.set_latency_and_lost_enabled(false);
-    CHECK(getter.is_latency_and_lost_enabled() == false);
   }
 }
 

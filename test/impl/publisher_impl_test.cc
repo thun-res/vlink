@@ -74,15 +74,6 @@ TEST_SUITE("impl-PublisherImpl") {
     CHECK_EQ(pub.impl_type, kPublisher);
   }
 
-  TEST_CASE("detect_subscribers does not fire when no subscribers present") {
-    TestPublisher pub;
-    bool called = false;
-
-    pub.detect_subscribers([&](bool) { called = true; });
-
-    CHECK_FALSE(called);
-  }
-
   TEST_CASE("an idle publisher ignores cached subscribers and late updates") {
     TestPublisher pub;
     pub.set_has_subs(true);
@@ -221,6 +212,10 @@ TEST_SUITE("impl-PublisherImpl") {
       ++count;
       last = v;
     });
+    CHECK_EQ(count, 0);
+    pub.update_subscribers();
+    pub.update_subscribers();
+    CHECK_EQ(count, 0);
 
     pub.set_has_subs(true);
     pub.update_subscribers();
@@ -233,18 +228,6 @@ TEST_SUITE("impl-PublisherImpl") {
 
     CHECK_EQ(count, 2);
     CHECK_FALSE(last);
-  }
-
-  TEST_CASE("update_subscribers is no-op when state unchanged") {
-    TestPublisher pub;
-    int count = 0;
-
-    pub.detect_subscribers([&](bool) { ++count; });
-
-    pub.update_subscribers();
-    pub.update_subscribers();
-
-    CHECK_EQ(count, 0);
   }
 
   TEST_CASE("wait_for_subscribers returns true immediately when already subscribed") {

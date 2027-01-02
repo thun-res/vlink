@@ -43,16 +43,17 @@ class TestSubscriber : public SubscriberImpl {
 };
 
 TEST_SUITE("impl-SubscriberImpl") {
-  TEST_CASE("constructor sets kSubscriber role") {
+  TEST_CASE("base subscriber defaults and unsupported latency tracking") {
     TestSubscriber sub;
-
     CHECK_EQ(sub.impl_type, kSubscriber);
-  }
-
-  TEST_CASE("is_listened defaults to false") {
-    TestSubscriber sub;
-
     CHECK_FALSE(sub.is_listened);
+    CHECK_FALSE(sub.is_latency_and_lost_enabled());
+    sub.set_latency_and_lost_enabled(true);
+    CHECK_FALSE(sub.is_latency_and_lost_enabled());
+    CHECK_EQ(sub.get_latency(), 0);
+    const auto info = sub.get_lost();
+    CHECK_EQ(info.total, 0u);
+    CHECK_EQ(info.lost, 0u);
   }
 
   TEST_CASE("listen(IntraMsgCallback) returns false in base implementation") {
@@ -64,34 +65,6 @@ TEST_SUITE("impl-SubscriberImpl") {
 
     CHECK_FALSE(ok);
     CHECK_FALSE(invoked);
-  }
-
-  TEST_CASE("set_latency_and_lost_enabled is a no-op in base implementation") {
-    TestSubscriber sub;
-
-    sub.set_latency_and_lost_enabled(true);
-
-    CHECK_FALSE(sub.is_latency_and_lost_enabled());
-  }
-
-  TEST_CASE("is_latency_and_lost_enabled returns false by default") {
-    TestSubscriber sub;
-
-    CHECK_FALSE(sub.is_latency_and_lost_enabled());
-  }
-
-  TEST_CASE("get_latency returns 0 by default") {
-    TestSubscriber sub;
-
-    CHECK_EQ(sub.get_latency(), 0);
-  }
-
-  TEST_CASE("get_lost returns zero-initialised SampleLostInfo by default") {
-    TestSubscriber sub;
-    auto info = sub.get_lost();
-
-    CHECK_EQ(info.total, 0u);
-    CHECK_EQ(info.lost, 0u);
   }
 }
 

@@ -33,64 +33,22 @@
 #include "../common_test.h"
 
 TEST_SUITE("impl-CalculateSample") {
-  TEST_CASE("default constructed state is zero") {
+  TEST_CASE("the default sender counts consecutive messages and accumulates gaps") {
     CalculateSample cs;
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 0u);
-    CHECK_EQ(info.lost, 0u);
-  }
-
-  TEST_CASE("first message initialises state with no loss") {
-    CalculateSample cs;
-    cs.update(1, 0);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 1u);
-    CHECK_EQ(info.lost, 0u);
-  }
-
-  TEST_CASE("consecutive messages produce no loss") {
-    CalculateSample cs;
-    cs.update(1, 0);
-    cs.update(2, 0);
-    cs.update(3, 0);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 3u);
-    CHECK_EQ(info.lost, 0u);
-  }
-
-  TEST_CASE("single gap of one is detected") {
-    CalculateSample cs;
-    cs.update(1, 0);
-    cs.update(3, 0);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 3u);
-    CHECK_EQ(info.lost, 1u);
-  }
-
-  TEST_CASE("single gap of five is detected") {
-    CalculateSample cs;
-    cs.update(1, 0);
-    cs.update(7, 0);
-    CHECK_EQ(cs.get_info().lost, 5u);
-  }
-
-  TEST_CASE("multiple gaps accumulate correctly") {
-    CalculateSample cs;
-    cs.update(1, 0);
-    cs.update(3, 0);
-    cs.update(6, 0);
-    cs.update(10, 0);
-    CHECK_EQ(cs.get_info().lost, 6u);
-  }
-
-  TEST_CASE("update with default guid argument equals guid zero") {
-    CalculateSample cs;
+    CHECK_EQ(cs.get_info().total, 0u);
+    CHECK_EQ(cs.get_info().lost, 0u);
     cs.update(5);
-    cs.update(6);
+    CHECK_EQ(cs.get_info().total, 1u);
+    cs.update(6, 0);
     cs.update(7);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 3u);
-    CHECK_EQ(info.lost, 0u);
+    CHECK_EQ(cs.get_info().total, 3u);
+    CHECK_EQ(cs.get_info().lost, 0u);
+
+    cs.update(9, 0);
+    CHECK_EQ(cs.get_info().total, 5u);
+    CHECK_EQ(cs.get_info().lost, 1u);
+    cs.update(15);
+    CHECK_EQ(cs.get_info().lost, 6u);
   }
 
   TEST_CASE("only the last tracking user pauses the shared sequence") {
@@ -147,49 +105,19 @@ TEST_SUITE("impl-CalculateSample") {
     CHECK_EQ(cs.get_info().lost, 0u);
   }
 
-  TEST_CASE("two senders are tracked independently") {
-    CalculateSample cs;
-    cs.update(1, 100);
-    cs.update(2, 100);
-    cs.update(1, 200);
-    cs.update(3, 200);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.lost, 1u);
-    CHECK_EQ(info.total, 5u);
-  }
-
-  TEST_CASE("three senders with gaps accumulate total loss") {
-    CalculateSample cs;
-    cs.update(1, 1);
-    cs.update(3, 1);
-    cs.update(1, 2);
-    cs.update(4, 2);
-    cs.update(1, 3);
-    cs.update(6, 3);
-    CHECK_EQ(cs.get_info().lost, 7u);
-  }
-
-  TEST_CASE("clean sender does not interfere with gapped sender total") {
+  TEST_CASE("totals accumulate independently for clean and gapped senders") {
     CalculateSample cs;
     cs.update(1, 1);
     cs.update(2, 1);
-    cs.update(3, 1);
     cs.update(10, 2);
     cs.update(15, 2);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.lost, 4u);
-    CHECK_EQ(info.total, 9u);
-  }
+    CHECK_EQ(cs.get_info().total, 8u);
+    CHECK_EQ(cs.get_info().lost, 4u);
 
-  TEST_CASE("get_info sums contributions from all guids") {
-    CalculateSample cs;
-    cs.update(1, 10);
-    cs.update(2, 10);
-    cs.update(1, 20);
-    cs.update(2, 20);
-    const auto info = cs.get_info();
-    CHECK_EQ(info.total, 4u);
-    CHECK_EQ(info.lost, 0u);
+    cs.update(1, 3);
+    cs.update(4, 3);
+    CHECK_EQ(cs.get_info().total, 12u);
+    CHECK_EQ(cs.get_info().lost, 6u);
   }
 
   TEST_CASE("concurrent updates from multiple threads do not crash or lose count") {

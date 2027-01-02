@@ -178,29 +178,9 @@ TEST_SUITE("impl-NodeImpl") {
   }
 
   TEST_CASE("constructor stores the given impl_type") {
-    SUBCASE("kPublisher") {
-      TestNodeImpl n(kPublisher);
-      CHECK_EQ(n.impl_type, kPublisher);
-    }
-    SUBCASE("kSubscriber") {
-      TestNodeImpl n(kSubscriber);
-      CHECK_EQ(n.impl_type, kSubscriber);
-    }
-    SUBCASE("kClient") {
-      TestNodeImpl n(kClient);
-      CHECK_EQ(n.impl_type, kClient);
-    }
-    SUBCASE("kServer") {
-      TestNodeImpl n(kServer);
-      CHECK_EQ(n.impl_type, kServer);
-    }
-    SUBCASE("kGetter") {
-      TestNodeImpl n(kGetter);
-      CHECK_EQ(n.impl_type, kGetter);
-    }
-    SUBCASE("kSetter") {
-      TestNodeImpl n(kSetter);
-      CHECK_EQ(n.impl_type, kSetter);
+    for (auto role : {kPublisher, kSubscriber, kClient, kServer, kGetter, kSetter}) {
+      TestNodeImpl node(role);
+      CHECK_EQ(node.impl_type, role);
     }
   }
 
@@ -215,146 +195,57 @@ TEST_SUITE("impl-NodeImpl") {
     CHECK_EQ(node.profiler != nullptr, CpuProfiler::is_global_enabled());
     CHECK(node.security == nullptr);
     CHECK(node.has_suspend == false);
+    CHECK_EQ(node.schema_type, SchemaType::kUnknown);
+    CHECK_EQ(node.get_transport(), nullptr);
+    CHECK_EQ(node.get_abstract_node(), nullptr);
+    CHECK_EQ(node.get_target_transport<Transport>(), nullptr);
   }
 
-  TEST_CASE("is_support_loan returns false by default") {
+  TEST_CASE("base node rejects loans and suspension") {
     TestNodeImpl node;
-    CHECK(node.is_support_loan() == false);
-  }
-
-  TEST_CASE("loan returns an empty Bytes by default") {
-    TestNodeImpl node;
+    CHECK_FALSE(node.is_support_loan());
     auto bytes = node.loan(1024);
     CHECK(bytes.empty());
+    CHECK_FALSE(node.return_loan(bytes));
+    CHECK_FALSE(node.suspend());
+    CHECK_FALSE(node.resume());
+    CHECK_FALSE(node.is_suspend());
   }
 
-  TEST_CASE("return_loan returns false by default") {
+  TEST_CASE("interrupt is idempotent until reset") {
     TestNodeImpl node;
-    Bytes b;
-    CHECK(node.return_loan(b) == false);
-  }
-
-  TEST_CASE("suspend returns false by default") {
-    TestNodeImpl node;
-    CHECK(node.suspend() == false);
-  }
-
-  TEST_CASE("resume returns false by default") {
-    TestNodeImpl node;
-    CHECK(node.resume() == false);
-  }
-
-  TEST_CASE("is_suspend returns false by default") {
-    TestNodeImpl node;
-    CHECK(node.is_suspend() == false);
-  }
-
-  TEST_CASE("is_interrupted returns false on construction") {
-    TestNodeImpl node;
-    CHECK(node.is_interrupted() == false);
-  }
-
-  TEST_CASE("interrupt sets the interrupted flag") {
-    TestNodeImpl node;
+    CHECK_FALSE(node.is_interrupted());
     node.interrupt();
-    CHECK(node.is_interrupted() == true);
-  }
-
-  TEST_CASE("reset_interrupted clears the interrupted flag") {
-    TestNodeImpl node;
+    CHECK(node.is_interrupted());
     node.interrupt();
+    CHECK(node.is_interrupted());
     node.reset_interrupted();
-    CHECK(node.is_interrupted() == false);
+    CHECK_FALSE(node.is_interrupted());
   }
 
-  TEST_CASE("multiple interrupt calls are idempotent") {
-    TestNodeImpl node;
-    node.interrupt();
-    node.interrupt();
-    CHECK(node.is_interrupted() == true);
-    node.reset_interrupted();
-    CHECK(node.is_interrupted() == false);
-  }
-
-  TEST_CASE("set and get a property round-trips correctly") {
-    TestNodeImpl node;
-    node.set_property("key", "value");
-    CHECK_EQ(node.get_property("key"), "value");
-  }
-
-  TEST_CASE("get missing property returns empty string") {
-    TestNodeImpl node;
-    CHECK(node.get_property("missing").empty());
-  }
-
-  TEST_CASE("overwriting a property replaces the value") {
-    TestNodeImpl node;
-    node.set_property("k", "old");
-    node.set_property("k", "new");
-    CHECK_EQ(node.get_property("k"), "new");
-  }
-
-  TEST_CASE("get_all_properties returns empty map initially") {
+  TEST_CASE("property updates leave earlier snapshots unchanged") {
     TestNodeImpl node;
     CHECK(node.get_all_properties().empty());
-  }
-
-  TEST_CASE("get_all_properties returns snapshot of all entries") {
-    TestNodeImpl node;
+    CHECK(node.get_property("missing").empty());
     node.set_property("a", "1");
     node.set_property("b", "2");
-    auto props = node.get_all_properties();
+    const auto props = node.get_all_properties();
+    node.set_property("a", "new");
+    CHECK_EQ(node.get_property("a"), "new");
     CHECK_EQ(props.size(), 2u);
     CHECK_EQ(props.at("a"), "1");
     CHECK_EQ(props.at("b"), "2");
   }
 
-  TEST_CASE("get_message_loop returns nullptr initially") {
-    TestNodeImpl node;
-    CHECK(node.get_message_loop() == nullptr);
-  }
-
-  TEST_CASE("attach to message loop succeeds on first call") {
-    TestNodeImpl node;
-    MessageLoop loop;
-    CHECK(node.attach(&loop) == true);
-    CHECK(node.get_message_loop() == &loop);
-  }
-
-  TEST_CASE("attach fails when a different loop is already attached") {
+  TEST_CASE("attach rejects a different loop until detach") {
     TestNodeImpl node;
     MessageLoop loop1;
     MessageLoop loop2;
+    CHECK_EQ(node.get_message_loop(), nullptr);
+    CHECK_FALSE(node.detach());
     CHECK(node.attach(&loop1) == true);
     CHECK(node.attach(&loop2) == false);
     CHECK_EQ(node.get_message_loop(), &loop1);
-  }
-
-  TEST_CASE("detach returns false when no loop is attached") {
-    TestNodeImpl node;
-    CHECK(node.detach() == false);
-  }
-
-  TEST_CASE("attach then detach leaves message_loop null") {
-    TestNodeImpl node;
-    MessageLoop loop;
-    loop.async_run();
-    CHECK(node.attach(&loop) == true);
-    CHECK(node.detach() == true);
-    CHECK(node.get_message_loop() == nullptr);
-    loop.quit();
-  }
-
-  TEST_CASE("re-attach succeeds after detach") {
-    TestNodeImpl node;
-    MessageLoop loop;
-    loop.async_run();
-    node.attach(&loop);
-    node.detach();
-    CHECK(node.attach(&loop) == true);
-    CHECK_EQ(node.get_message_loop(), &loop);
-    node.detach();
-    loop.quit();
   }
 
   TEST_CASE("register_status_handler works for all DDS family transports") {
@@ -508,16 +399,6 @@ TEST_SUITE("impl-NodeImpl") {
     }
   }
 
-  TEST_CASE("get_transport returns nullptr by default") {
-    TestNodeImpl node;
-    CHECK(node.get_transport() == nullptr);
-  }
-
-  TEST_CASE("get_abstract_node returns nullptr by default") {
-    TestNodeImpl node;
-    CHECK(node.get_abstract_node() == nullptr);
-  }
-
   TEST_CASE("get_status returns unknown status by default") {
     TestNodeImpl node;
     auto status = node.get_status(Status::kPublicationMatched);
@@ -525,39 +406,12 @@ TEST_SUITE("impl-NodeImpl") {
     CHECK_EQ(status->get_type(), Status::kUnknown);
   }
 
-  TEST_CASE("get_target_transport returns nullptr when get_transport returns nullptr") {
-    TestNodeImpl node;
-    CHECK(node.get_target_transport<Transport>() == nullptr);
-  }
-
-  TEST_CASE("discovery reporting is enabled by default") {
-    TestNodeImpl node;
-    CHECK(node.get_discovery_enabled() == true);
-  }
-
-  TEST_CASE("set_discovery_enabled false is reflected by getter") {
-    TestNodeImpl node;
-    node.set_discovery_enabled(false);
-    CHECK(node.get_discovery_enabled() == false);
-  }
-
-  TEST_CASE("set_discovery_enabled toggle round-trips correctly") {
-    TestNodeImpl node;
-    node.set_discovery_enabled(false);
-    node.set_discovery_enabled(true);
-    CHECK(node.get_discovery_enabled() == true);
-  }
-
-  TEST_CASE("set_record_path with empty string does not crash") {
-    TestNodeImpl node;
-    node.set_record_path("");
-  }
-
   TEST_CASE("init_ext and deinit_ext do not crash for intra transport") {
     TestNodeImpl node;
     node.url = "intra://test_topic";
     node.transport_type = TransportType::kIntra;
     node.set_discovery_enabled(false);
+    node.set_record_path("");
     node.init_ext();
     node.deinit_ext();
   }
@@ -610,6 +464,7 @@ TEST_SUITE("impl-NodeImpl") {
 
     for (int i = 0; i < 3; ++i) {
       CHECK(node.attach(&loop) == true);
+      CHECK_EQ(node.get_message_loop(), &loop);
       CHECK(node.detach() == true);
       CHECK(node.get_message_loop() == nullptr);
     }
@@ -617,35 +472,16 @@ TEST_SUITE("impl-NodeImpl") {
     loop.quit();
   }
 
-  TEST_CASE("set_property with many distinct keys all round-trip") {
-    static constexpr int kKeys = 20;
-
-    TestNodeImpl node;
-
-    for (int i = 0; i < kKeys; ++i) {
-      node.set_property("key" + std::to_string(i), "val" + std::to_string(i));
-    }
-
-    for (int i = 0; i < kKeys; ++i) {
-      CHECK_EQ(node.get_property("key" + std::to_string(i)), "val" + std::to_string(i));
-    }
-
-    CHECK_EQ(node.get_all_properties().size(), static_cast<size_t>(kKeys));
-  }
-
-  TEST_CASE("schema_type defaults to unknown") {
-    TestNodeImpl node;
-    CHECK_EQ(node.schema_type, SchemaType::kUnknown);
-  }
-
   TEST_CASE("set_discovery_enabled propagates through multiple nodes independently") {
     TestNodeImpl node1;
     TestNodeImpl node2;
 
+    CHECK(node1.get_discovery_enabled());
     node1.set_discovery_enabled(false);
-
-    CHECK(node1.get_discovery_enabled() == false);
-    CHECK(node2.get_discovery_enabled() == true);
+    CHECK_FALSE(node1.get_discovery_enabled());
+    CHECK(node2.get_discovery_enabled());
+    node1.set_discovery_enabled(true);
+    CHECK(node1.get_discovery_enabled());
   }
 
   TEST_CASE("deinit_ext after init_ext does not crash for dds transport") {

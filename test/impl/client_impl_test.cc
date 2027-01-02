@@ -239,26 +239,11 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(empty.get().empty());
   }
 
-  TEST_CASE("constructor sets kClient impl_type") {
+  TEST_CASE("base client role and initial state") {
     TestClientImpl client;
     CHECK_EQ(client.impl_type, kClient);
-  }
-
-  TEST_CASE("is_resp_type defaults to false") {
-    TestClientImpl client;
-    CHECK(client.is_resp_type == false);
-  }
-
-  TEST_CASE("is_interrupted returns false on construction") {
-    TestClientImpl client;
-    CHECK(client.is_interrupted() == false);
-  }
-
-  TEST_CASE("detect_connected callback not called when not connected") {
-    TestClientImpl client;
-    bool called = false;
-    client.detect_connected([&](bool) { called = true; });
-    CHECK(called == false);
+    CHECK_FALSE(client.is_resp_type);
+    CHECK_FALSE(client.is_interrupted());
   }
 
   TEST_CASE("an idle client ignores cached connections and late updates") {
@@ -338,25 +323,6 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(count == 1);
   }
 
-  TEST_CASE("detect_connected callback fires when server appears after registration") {
-    TestClientImpl client;
-    std::atomic_bool called{false};
-    std::atomic_bool received{false};
-
-    client.detect_connected([&](bool v) {
-      called = true;
-      received = v;
-    });
-
-    CHECK(called == false);
-
-    client.set_connected(true);
-    client.update_connected();
-
-    CHECK(called == true);
-    CHECK(received == true);
-  }
-
   TEST_CASE("detect_connected callback fires on disconnect after connect") {
     TestClientImpl client;
     int count = 0;
@@ -379,30 +345,6 @@ TEST_SUITE("impl-ClientImpl") {
 
     CHECK(count == 2);
     CHECK(last == false);
-  }
-
-  TEST_CASE("update_connected is no-op when state has not changed") {
-    TestClientImpl client;
-    int count = 0;
-    client.detect_connected([&](bool) { ++count; });
-
-    client.update_connected();
-
-    CHECK(count == 0);
-  }
-
-  TEST_CASE("update_connected fires callback on each state transition") {
-    TestClientImpl client;
-    int count = 0;
-    client.detect_connected([&](bool) { ++count; });
-
-    client.set_connected(true);
-    client.update_connected();
-    CHECK(count == 1);
-
-    client.set_connected(false);
-    client.update_connected();
-    CHECK(count == 2);
   }
 
   TEST_CASE("wait_for_connected returns true immediately when already connected") {
@@ -558,16 +500,20 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(client.is_interrupted() == false);
   }
 
-  TEST_CASE("detect_connected fires on multiple transitions") {
+  TEST_CASE("detect_connected fires only on state transitions") {
     TestClientImpl client;
     std::vector<bool> events;
-
     client.detect_connected([&](bool v) { events.push_back(v); });
+    CHECK(events.empty());
+    client.update_connected();
+    CHECK(events.empty());
 
     client.set_connected(true);
     client.update_connected();
+    REQUIRE_EQ(events.size(), 1u);
     client.set_connected(false);
     client.update_connected();
+    REQUIRE_EQ(events.size(), 2u);
     client.set_connected(true);
     client.update_connected();
 
