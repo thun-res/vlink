@@ -161,22 +161,8 @@ TEST_SUITE("fdbus-pubsub") {
       return;
     }
 
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(FdbusTransport("fdbus_evt_str1", "name"));
-    Subscriber<std::string> sub("fdbus://fdbus_evt_str1?event=name");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string("hello_fdbus")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK(captured == "hello_fdbus");
+    common_test::check_delivery(FdbusTransport("fdbus_evt_str1", "name"), "fdbus://fdbus_evt_str1?event=name",
+                                std::string("hello_fdbus"), 5s);
   }
 
   TEST_CASE("multiple publishes are all received by subscriber") {
@@ -210,32 +196,8 @@ TEST_SUITE("fdbus-pubsub") {
       return;
     }
 
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_multisub1", "raw"));
-    Subscriber<Bytes> sub1("fdbus://fdbus_evt_multisub1?event=raw");
-    Subscriber<Bytes> sub2("fdbus://fdbus_evt_multisub1?event=raw");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 5s));
+    common_test::check_fanout(FdbusTransport("fdbus_evt_multisub1", "raw"), "fdbus://fdbus_evt_multisub1?event=raw",
+                              5s);
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -482,18 +444,7 @@ TEST_SUITE("fdbus-method") {
       return;
     }
 
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(FdbusTransport("fdbus_mth_send1"));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("fdbus://fdbus_mth_send1");
-    REQUIRE(client.wait_for_connected(1s));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
-    }
+    common_test::check_fire_and_forget(FdbusTransport("fdbus_mth_send1"), "fdbus://fdbus_mth_send1", 1s);
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {

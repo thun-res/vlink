@@ -31,10 +31,15 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "./extension/dynamic_data.h"
 #include "./extension/qos_profile.h"
@@ -112,6 +117,192 @@ bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std:
   }
 
   return predicate();
+}
+
+template <typename NodeT>
+void check_node_lifecycle(const NodeT& node) {
+  REQUIRE(node != nullptr);
+  CHECK_FALSE(node->has_inited());
+  CHECK(node->init());
+  CHECK_FALSE(node->init());
+  CHECK(node->deinit());
+  CHECK_FALSE(node->deinit());
+}
+
+template <typename NodeT>
+void check_deferred_latency(NodeT& node) {
+  CHECK_FALSE(node.is_latency_and_lost_enabled());
+  CHECK_EQ(node.get_latency(), 0);
+  CHECK_EQ(node.get_lost().total, 0u);
+  CHECK_EQ(node.get_lost().lost, 0u);
+
+  node.set_latency_and_lost_enabled(true);
+  CHECK(node.is_latency_and_lost_enabled());
+  CHECK_EQ(node.get_latency(), 0);
+  CHECK_EQ(node.get_lost().total, 0u);
+  CHECK_EQ(node.get_lost().lost, 0u);
+
+  node.set_latency_and_lost_enabled(false);
+  CHECK_FALSE(node.is_latency_and_lost_enabled());
+}
+
+template <typename TransportT>
+void check_publisher_lifetime(const TransportT& transport, const std::string& url, std::chrono::milliseconds interval,
+                              std::chrono::milliseconds timeout) {
+  std::atomic<int> received{0};
+  Subscriber<int> sub(url);
+  REQUIRE(sub.listen([&](const int&) { ++received; }));
+
+  {
+    Publisher<int> pub(transport);
+    REQUIRE(pub.wait_for_subscribers(1s));
+
+    for (int i = 0; i < 5; ++i) {
+      pub.publish(i);
+      std::this_thread::sleep_for(interval);
+    }
+  }
+
+  CHECK(wait_until([&] { return received.load() >= 5; }, timeout));
+}
+
+template <typename FactoryT>
+void check_concurrent_publishers(const FactoryT& make_transport, const std::string& prefix,
+                                 std::chrono::milliseconds interval, std::chrono::milliseconds timeout) {
+  static constexpr int kPublishers = 4;
+  static constexpr int kSubscribers = 4;
+  static constexpr int kMessages = 10;
+  std::array<std::atomic<int>, kSubscribers> counts{{0, 0, 0, 0}};
+  std::vector<std::unique_ptr<Publisher<int>>> pubs;
+  std::vector<std::unique_ptr<Subscriber<int>>> subs;
+
+  pubs.reserve(kPublishers);
+  subs.reserve(kPublishers * kSubscribers);
+
+  for (int i = 0; i < kPublishers; ++i) {
+    pubs.push_back(std::make_unique<Publisher<int>>(make_transport(i)));
+  }
+
+  for (int i = 0; i < kPublishers; ++i) {
+    const auto url = prefix + std::to_string(i) + "?event=data";
+    for (auto& count : counts) {
+      subs.push_back(std::make_unique<Subscriber<int>>(url));
+      REQUIRE(subs.back()->listen([&count](const int&) { ++count; }));
+    }
+  }
+
+  for (const auto& pub : pubs) {
+    REQUIRE(pub->wait_for_subscribers(1s));
+  }
+
+  std::vector<std::thread> writers;
+  writers.reserve(kPublishers);
+
+  for (const auto& pub : pubs) {
+    writers.emplace_back([&pub, interval]() {
+      for (int i = 0; i < kMessages; ++i) {
+        pub->publish(i);
+        std::this_thread::sleep_for(interval);
+      }
+    });
+  }
+
+  for (auto& writer : writers) {
+    writer.join();
+  }
+
+  for (const auto& count : counts) {
+    CHECK(wait_until([&] { return count.load() >= kPublishers * kMessages; }, timeout));
+  }
+}
+
+template <typename TransportT, typename MessageT>
+void check_delivery(const TransportT& transport, const std::string& url, const MessageT& payload,
+                    std::chrono::milliseconds timeout, bool force = false) {
+  CAPTURE(url);
+  std::atomic<bool> received{false};
+  Publisher<MessageT> pub(transport);
+  Subscriber<MessageT> sub(url);
+  REQUIRE(sub.listen([&](const MessageT& value) {
+    CHECK(value == payload);
+    received.store(true, std::memory_order_release);
+  }));
+
+  REQUIRE(pub.wait_for_subscribers(timeout));
+  CHECK(pub.has_subscribers());
+  REQUIRE(pub.publish(payload, force));
+  CHECK(wait_until([&] { return received.load(std::memory_order_acquire); }, timeout));
+}
+
+template <typename TransportT>
+void check_fanout(const TransportT& transport, const std::string& url, std::chrono::milliseconds timeout,
+                  std::chrono::milliseconds interval = 30ms) {
+  std::atomic<int> first{0};
+  std::atomic<int> second{0};
+  Publisher<Bytes> pub(transport);
+  Subscriber<Bytes> sub1(url);
+  Subscriber<Bytes> sub2(url);
+  REQUIRE(sub1.listen([&](const Bytes&) { ++first; }));
+  REQUIRE(sub2.listen([&](const Bytes&) { ++second; }));
+  REQUIRE(pub.wait_for_subscribers(timeout));
+
+  for (int i = 0; i < 3; ++i) {
+    pub.publish(Bytes{static_cast<uint8_t>(i)});
+    std::this_thread::sleep_for(interval);
+  }
+
+  CHECK(wait_until([&] { return first.load() >= 3 && second.load() >= 3; }, timeout));
+}
+
+template <typename TransportT>
+void check_fire_and_forget(const TransportT& transport, const std::string& url, std::chrono::milliseconds timeout) {
+  std::atomic<int> received{0};
+  Server<std::string> server(transport);
+  REQUIRE(server.listen([&](const std::string&) { ++received; }));
+  Client<std::string> client(url);
+  REQUIRE(client.wait_for_connected(timeout));
+
+  for (int i = 1; i <= 2; ++i) {
+    REQUIRE(client.send("fire" + std::to_string(i)));
+    REQUIRE(wait_until([&] { return received.load() == i; }, timeout));
+  }
+}
+
+inline void check_marked_publisher(const std::string& topic) {
+  Publisher<int> publisher(topic, InitType::kWithoutInit);
+  publisher.mark_as_setter();
+  REQUIRE(publisher.init());
+  REQUIRE(publisher.publish(42, true));
+
+  Getter<int> getter(topic);
+  REQUIRE(getter.wait_for_value(3s));
+  CHECK(getter.get() == std::optional<int>(42));
+}
+
+inline void check_marked_subscriber(const std::string& topic) {
+  std::atomic<int> received{0};
+  Subscriber<int> subscriber(topic, InitType::kWithoutInit);
+  auto listen = [&](const int& value) { received.store(value, std::memory_order_release); };
+
+  SUBCASE("mark before init receives a cached field value") {
+    Setter<int> setter(topic);
+    setter.set(42);
+    subscriber.mark_as_getter();
+    REQUIRE(subscriber.init());
+    REQUIRE(subscriber.listen(listen));
+    CHECK(wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
+  }
+
+  SUBCASE("mark after init preserves event reception even before listen") {
+    Publisher<int> publisher(topic);
+    REQUIRE(subscriber.init());
+    subscriber.mark_as_getter();
+    CHECK_FALSE(subscriber.init());
+    REQUIRE(subscriber.listen(listen));
+    REQUIRE(publisher.wait_for_subscribers(3s));
+    REQUIRE(publisher.publish(43));
+    CHECK(wait_until([&] { return received.load(std::memory_order_acquire) == 43; }, 3s));
+  }
 }
 
 template <typename TransportT>

@@ -99,49 +99,11 @@ TEST_SUITE("ddsr-pubsub") {
     CHECK_EQ(received.front(), 2);
   }
 
-  TEST_CASE("bytes payload is received intact") {
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    Publisher<Bytes> pub(DdsrTransport("ddsr/evt/pubsub1"));
-    Subscriber<Bytes> sub("ddsr://ddsr/evt/pubsub1");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
-    CHECK(pub.has_subscribers());
-
-    Bytes payload{0x11, 0x22, 0x33, 0x44};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); },
-                                  kDdsrDiscoveryTimeout));
-    REQUIRE(captured.size() == 4u);
-    CHECK(captured[0] == 0x11);
-    CHECK(captured[3] == 0x44);
-  }
-
-  TEST_CASE("string payload is received with correct value") {
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(DdsrTransport("ddsr/evt/str1"));
-    Subscriber<std::string> sub("ddsr://ddsr/evt/str1");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
-    CHECK(pub.publish(std::string("hello_ddsr")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); },
-                                  kDdsrDiscoveryTimeout));
-    CHECK(captured == "hello_ddsr");
+  TEST_CASE("typed and byte payloads retain their values") {
+    common_test::check_delivery(DdsrTransport("ddsr/evt/pubsub1"), "ddsr://ddsr/evt/pubsub1",
+                                Bytes{0x11, 0x22, 0x33, 0x44}, kDdsrDiscoveryTimeout);
+    common_test::check_delivery(DdsrTransport("ddsr/evt/str1"), "ddsr://ddsr/evt/str1", std::string("hello_ddsr"),
+                                kDdsrDiscoveryTimeout);
   }
 
   TEST_CASE("multiple publishes are all received by subscriber") {
@@ -167,32 +129,7 @@ TEST_SUITE("ddsr-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(DdsrTransport("ddsr/evt/multisub1"));
-    Subscriber<Bytes> sub1("ddsr://ddsr/evt/multisub1");
-    Subscriber<Bytes> sub2("ddsr://ddsr/evt/multisub1");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, kDdsrDiscoveryTimeout));
+    common_test::check_fanout(DdsrTransport("ddsr/evt/multisub1"), "ddsr://ddsr/evt/multisub1", kDdsrDiscoveryTimeout);
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -251,18 +188,7 @@ TEST_SUITE("ddsr-method") {
   }
 
   TEST_CASE("fire and forget send increments server receive counter") {
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(DdsrTransport("ddsr/mth/send1"));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("ddsr://ddsr/mth/send1");
-    REQUIRE(client.wait_for_connected(kDdsrDiscoveryTimeout));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }, kDdsrDiscoveryTimeout));
-    }
+    common_test::check_fire_and_forget(DdsrTransport("ddsr/mth/send1"), "ddsr://ddsr/mth/send1", kDdsrDiscoveryTimeout);
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {
@@ -411,41 +337,11 @@ TEST_SUITE("ddsr-field") {
   }
 
   TEST_CASE("a publisher marked as a setter reaches late getters") {
-    const std::string topic = "ddsr://ddsr/review/marked_publisher";
-    Publisher<int> publisher(topic, InitType::kWithoutInit);
-    publisher.mark_as_setter();
-    REQUIRE(publisher.init());
-    REQUIRE(publisher.publish(42, true));
-
-    Getter<int> getter(topic);
-    REQUIRE(getter.wait_for_value(3s));
-    CHECK(getter.get() == std::optional<int>(42));
+    common_test::check_marked_publisher("ddsr://ddsr/review/marked_publisher");
   }
 
   TEST_CASE("marked subscribers use the role captured at init") {
-    const std::string topic = "ddsr://ddsr/review/marked_subscriber";
-    std::atomic<int> received{0};
-    Subscriber<int> subscriber(topic, InitType::kWithoutInit);
-
-    SUBCASE("mark before init receives a cached field value") {
-      Setter<int> setter(topic);
-      setter.set(42);
-      subscriber.mark_as_getter();
-      REQUIRE(subscriber.init());
-      REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-      CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
-    }
-
-    SUBCASE("mark after init preserves event reception even before listen") {
-      Publisher<int> publisher(topic);
-      REQUIRE(subscriber.init());
-      subscriber.mark_as_getter();
-      CHECK_FALSE(subscriber.init());
-      REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-      REQUIRE(publisher.wait_for_subscribers(3s));
-      REQUIRE(publisher.publish(43));
-      CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 43; }, 3s));
-    }
+    common_test::check_marked_subscriber("ddsr://ddsr/review/marked_subscriber");
   }
 
   TEST_CASE("setter seeds cached values into native history after init and reinit") {

@@ -290,117 +290,18 @@ TEST_SUITE("zenoh-pubsub") {
     CHECK_FALSE(domain_one.wait_for_subscribers(200ms));
   }
 
-  TEST_CASE("bytes payload is delivered to subscriber") {
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/pubsub1", "data"));
-    Subscriber<Bytes> sub("zenoh://zenoh/evt/pubsub1?event=data");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.has_subscribers());
-
-    Bytes payload{0xDE, 0xAD, 0xBE, 0xEF};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    REQUIRE(captured.size() == 4u);
-    CHECK(captured[0] == 0xDE);
-    CHECK(captured[3] == 0xEF);
-  }
-
-  TEST_CASE("string payload round trips correctly") {
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(ZenohTransport("zenoh/evt/str1", "data"));
-    Subscriber<std::string> sub("zenoh://zenoh/evt/str1?event=data");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string("hello_zenoh")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK(captured == "hello_zenoh");
-  }
-
-  TEST_CASE("integer payload round trips correctly") {
-    std::atomic<int> captured{0};
-    std::atomic<bool> received{false};
-
-    Publisher<int> pub(ZenohTransport("zenoh/evt/int1", "data"));
-    Subscriber<int> sub("zenoh://zenoh/evt/int1?event=data");
-
-    sub.listen([&](const int& v) {
-      captured.store(v, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(7654));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK(captured.load() == 7654);
-  }
-
-  TEST_CASE("all published messages are received") {
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(ZenohTransport("zenoh/evt/multi1", "data"));
-    Subscriber<int> sub("zenoh://zenoh/evt/multi1?event=data");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 3s));
+  TEST_CASE("typed and byte payloads retain their values") {
+    common_test::check_delivery(ZenohTransport("zenoh/evt/pubsub1", "data"), "zenoh://zenoh/evt/pubsub1?event=data",
+                                Bytes{0xDE, 0xAD, 0xBE, 0xEF}, 3s);
+    common_test::check_delivery(ZenohTransport("zenoh/evt/str1", "data"), "zenoh://zenoh/evt/str1?event=data",
+                                std::string("hello_zenoh"), 3s);
+    common_test::check_delivery(ZenohTransport("zenoh/evt/int1", "data"), "zenoh://zenoh/evt/int1?event=data", 7654,
+                                3s);
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/multisub1", "data"));
-    Subscriber<Bytes> sub1("zenoh://zenoh/evt/multisub1?event=data");
-    Subscriber<Bytes> sub2("zenoh://zenoh/evt/multisub1?event=data");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 3s));
+    common_test::check_fanout(ZenohTransport("zenoh/evt/multisub1", "data"), "zenoh://zenoh/evt/multisub1?event=data",
+                              3s);
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
@@ -670,18 +571,8 @@ TEST_SUITE("zenoh-method") {
   }
 
   TEST_CASE("fire and forget send increments server counter") {
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(ZenohTransport("zenoh/mth/send1", "req"));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("zenoh://zenoh/mth/send1?event=req");
-    REQUIRE(client.wait_for_connected(1s));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
-    }
+    common_test::check_fire_and_forget(ZenohTransport("zenoh/mth/send1", "req"), "zenoh://zenoh/mth/send1?event=req",
+                                       1s);
   }
 
   TEST_CASE("invoke returns correct response for all overloads") {
@@ -1153,62 +1044,9 @@ TEST_SUITE("zenoh-init") {
 
 TEST_SUITE("zenoh-pubsub") {
   TEST_CASE("concurrent 4 publishers 4 subscribers deliver all messages") {
-    static constexpr int kPubs = 4;
-    static constexpr int kSubs = 4;
-    static constexpr int kMsgsPerPub = 10;
-
-    std::vector<std::atomic<int>> counts(kSubs);
-
-    for (auto& c : counts) {
-      c.store(0, std::memory_order_relaxed);
-    }
-
-    std::vector<std::unique_ptr<Publisher<int>>> pubs;
-    pubs.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      pubs.emplace_back(
-          std::make_unique<Publisher<int>>(ZenohTransport("zenoh/cc/4x4/pub" + std::to_string(p), "data")));
-    }
-
-    std::vector<std::unique_ptr<Subscriber<int>>> subs;
-    subs.reserve(kSubs * kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      for (int s = 0; s < kSubs; ++s) {
-        subs.emplace_back(
-            std::make_unique<Subscriber<int>>("zenoh://zenoh/cc/4x4/pub" + std::to_string(p) + "?event=data"));
-        subs.back()->listen([&counts, s](const int& v) {
-          (void)v;
-
-          counts[s].fetch_add(1, std::memory_order_relaxed);
-        });
-      }
-    }
-
-    for (auto& pub : pubs) {
-      CHECK(pub->wait_for_subscribers(1s));
-    }
-
-    std::vector<std::thread> writers;
-    writers.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      writers.emplace_back([&pubs, p]() {
-        for (int i = 0; i < kMsgsPerPub; ++i) {
-          pubs[p]->publish(i);
-          std::this_thread::sleep_for(10ms);
-        }
-      });
-    }
-
-    for (auto& w : writers) {
-      w.join();
-    }
-
-    for (int s = 0; s < kSubs; ++s) {
-      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 3s));
-    }
+    common_test::check_concurrent_publishers(
+        [](int p) { return ZenohTransport("zenoh/cc/4x4/pub" + std::to_string(p), "data"); },
+        "zenoh://zenoh/cc/4x4/pub", 10ms, 3s);
   }
 
   TEST_CASE("16 publishers 1 subscriber delivers all messages") {
@@ -1261,48 +1099,9 @@ TEST_SUITE("zenoh-pubsub") {
     CHECK(common_test::wait_until([&count] { return count.load() >= kPubs * kMsgsPerPub; }, 3s));
   }
 
-  TEST_CASE("subscriber created before publisher receives messages") {
-    std::atomic<int> count{0};
-    Subscriber<int> sub("zenoh://zenoh/lc/sub_before_pub1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    std::this_thread::sleep_for(50ms);
-
-    Publisher<int> pub(ZenohTransport("zenoh/lc/sub_before_pub1", "data"));
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 3s));
-  }
-
-  TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
-    std::atomic<int> count{0};
-    Subscriber<int> sub("zenoh://zenoh/lc/pub_destroy1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    {
-      Publisher<int> pub(ZenohTransport("zenoh/lc/pub_destroy1", "data"));
-      CHECK(pub.wait_for_subscribers(1s));
-
-      for (int i = 0; i < 3; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(20ms);
-      }
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 3s));
+  TEST_CASE("subscriber receives all messages across publisher creation and destruction") {
+    common_test::check_publisher_lifetime(ZenohTransport("zenoh/lc/sub_before_pub1", "data"),
+                                          "zenoh://zenoh/lc/sub_before_pub1?event=data", 20ms, 3s);
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1340,22 +1139,8 @@ TEST_SUITE("zenoh-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is delivered and size is zero") {
-    std::atomic<bool> received{false};
-    size_t captured_size = 99;
-
-    Publisher<Bytes> pub(ZenohTransport("zenoh/empty/bytes1", "data"));
-    Subscriber<Bytes> sub("zenoh://zenoh/empty/bytes1?event=data");
-
-    sub.listen([&](const Bytes& data) {
-      captured_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{}, true));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK_EQ(captured_size, 0u);
+    common_test::check_delivery(ZenohTransport("zenoh/empty/bytes1", "data"), "zenoh://zenoh/empty/bytes1?event=data",
+                                Bytes{}, 3s, true);
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {

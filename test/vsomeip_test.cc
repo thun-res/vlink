@@ -647,18 +647,7 @@ TEST_SUITE("vsomeip-method") {
   }
 
   TEST_CASE("fire and forget send increments server counter") {
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(VSomeipTransport(0x2001, 0x0001, 0x0001));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("vsomeip://8193/1?method=1");
-    REQUIRE(client.wait_for_connected(1s));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
-    }
+    common_test::check_fire_and_forget(VSomeipTransport(0x2001, 0x0001, 0x0001), "vsomeip://8193/1?method=1", 1s);
   }
 
   TEST_CASE("invoke returns correct response for all overloads") {

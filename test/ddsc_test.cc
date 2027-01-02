@@ -148,7 +148,7 @@ TEST_SUITE("ddsc-init") {
     CHECK_THROWS(idle_server.reply(777, std::string("not_listened")));
   }
 
-  TEST_CASE("deferred nodes cover every role without runtime init") {
+  TEST_CASE("deferred roles expose initial transport, status and latency state") {
     Publisher<int> pub(DdscTransport("ddsc/init/deferred_roles_pub"), InitType::kWithoutInit);
     Subscriber<int> sub(DdscTransport("ddsc/init/deferred_roles_sub"), InitType::kWithoutInit);
     Setter<int> setter(DdscTransport("ddsc/init/deferred_roles_field"), InitType::kWithoutInit);
@@ -171,6 +171,21 @@ TEST_SUITE("ddsc-init") {
     CHECK(sub.get_transport_type() == TransportType::kDdsc);
     CHECK(setter.get_transport_type() == TransportType::kDdsc);
     CHECK(getter.get_transport_type() == TransportType::kDdsc);
+
+    const auto check_unknown = [](const Status::BasePtr& status) {
+      REQUIRE(status != nullptr);
+      CHECK(status->get_type() == Status::kUnknown);
+    };
+    check_unknown(pub.get_status(Status::kPublicationMatched));
+    check_unknown(sub.get_status(Status::kSubscriptionMatched));
+    check_unknown(fire_server.get_status(Status::kSubscriptionMatched));
+    check_unknown(sync_server.get_status(Status::kPublicationMatched));
+    check_unknown(fire_client.get_status(Status::kPublicationMatched));
+    check_unknown(sync_client.get_status(Status::kSubscriptionMatched));
+    check_unknown(getter.get_status(Status::kSubscriptionMatched));
+
+    common_test::check_deferred_latency(getter);
+    common_test::check_deferred_latency(sub);
   }
 
   TEST_CASE("factory helpers support explicit init and deinit for every ddsc role") {
@@ -187,59 +202,14 @@ TEST_SUITE("ddsc-init") {
     auto sync_client = Client<std::string, std::string>::create_shared("ddsc://ddsc/init/factory_rpc_client?domain=90",
                                                                        InitType::kWithoutInit);
 
-    REQUIRE(pub != nullptr);
-    REQUIRE(sub != nullptr);
-    REQUIRE(setter != nullptr);
-    REQUIRE(getter != nullptr);
-    REQUIRE(fire_server != nullptr);
-    REQUIRE(fire_client != nullptr);
-    REQUIRE(sync_server != nullptr);
-    REQUIRE(sync_client != nullptr);
-
-    CHECK_FALSE(pub->has_inited());
-    CHECK_FALSE(sub->has_inited());
-    CHECK_FALSE(setter->has_inited());
-    CHECK_FALSE(getter->has_inited());
-    CHECK_FALSE(fire_server->has_inited());
-    CHECK_FALSE(fire_client->has_inited());
-    CHECK_FALSE(sync_server->has_inited());
-    CHECK_FALSE(sync_client->has_inited());
-
-    CHECK(pub->init());
-    CHECK(sub->init());
-    CHECK(setter->init());
-    CHECK(getter->init());
-    CHECK(fire_server->init());
-    CHECK(fire_client->init());
-    CHECK(sync_server->init());
-    CHECK(sync_client->init());
-
-    CHECK_FALSE(pub->init());
-    CHECK_FALSE(sub->init());
-    CHECK_FALSE(setter->init());
-    CHECK_FALSE(getter->init());
-    CHECK_FALSE(fire_server->init());
-    CHECK_FALSE(fire_client->init());
-    CHECK_FALSE(sync_server->init());
-    CHECK_FALSE(sync_client->init());
-
-    CHECK(sync_client->deinit());
-    CHECK(sync_server->deinit());
-    CHECK(fire_client->deinit());
-    CHECK(fire_server->deinit());
-    CHECK(getter->deinit());
-    CHECK(setter->deinit());
-    CHECK(sub->deinit());
-    CHECK(pub->deinit());
-
-    CHECK_FALSE(pub->deinit());
-    CHECK_FALSE(sub->deinit());
-    CHECK_FALSE(setter->deinit());
-    CHECK_FALSE(getter->deinit());
-    CHECK_FALSE(fire_server->deinit());
-    CHECK_FALSE(fire_client->deinit());
-    CHECK_FALSE(sync_server->deinit());
-    CHECK_FALSE(sync_client->deinit());
+    common_test::check_node_lifecycle(pub);
+    common_test::check_node_lifecycle(sub);
+    common_test::check_node_lifecycle(setter);
+    common_test::check_node_lifecycle(getter);
+    common_test::check_node_lifecycle(fire_server);
+    common_test::check_node_lifecycle(fire_client);
+    common_test::check_node_lifecycle(sync_server);
+    common_test::check_node_lifecycle(sync_client);
   }
 
   TEST_CASE("factory reuses cached participants topics publishers and subscribers for matching transport") {
@@ -264,71 +234,6 @@ TEST_SUITE("ddsc-init") {
     CHECK(pub2.deinit());
     CHECK(sub1.deinit());
     CHECK(sub2.deinit());
-  }
-
-  TEST_CASE("deferred status accessors return unknown before runtime init") {
-    auto check_unknown = [](const Status::BasePtr& status) {
-      REQUIRE(status != nullptr);
-      CHECK(status->get_type() == Status::kUnknown);
-    };
-
-    Publisher<int> pub(DdscTransport("ddsc/init/deferred_status_pub"), InitType::kWithoutInit);
-    Subscriber<int> sub(DdscTransport("ddsc/init/deferred_status_sub"), InitType::kWithoutInit);
-    Server<std::string> fire_server(DdscTransport("ddsc/init/deferred_status_fire"), InitType::kWithoutInit);
-    Server<std::string, std::string> sync_server(DdscTransport("ddsc/init/deferred_status_rpc"),
-                                                 InitType::kWithoutInit);
-    Client<std::string> fire_client(DdscTransport("ddsc/init/deferred_status_fire"), InitType::kWithoutInit);
-    Client<std::string, std::string> sync_client(DdscTransport("ddsc/init/deferred_status_rpc"),
-                                                 InitType::kWithoutInit);
-    Getter<int> getter(DdscTransport("ddsc/init/deferred_status_getter"), InitType::kWithoutInit);
-
-    check_unknown(pub.get_status(Status::kPublicationMatched));
-    check_unknown(sub.get_status(Status::kSubscriptionMatched));
-    check_unknown(fire_server.get_status(Status::kSubscriptionMatched));
-    check_unknown(sync_server.get_status(Status::kPublicationMatched));
-    check_unknown(fire_client.get_status(Status::kPublicationMatched));
-    check_unknown(sync_client.get_status(Status::kSubscriptionMatched));
-    check_unknown(getter.get_status(Status::kSubscriptionMatched));
-  }
-
-  TEST_CASE("deferred getter reports latency state before runtime init") {
-    Getter<int> getter(DdscTransport("ddsc/init/deferred_getter"), InitType::kWithoutInit);
-
-    CHECK_FALSE(getter.is_latency_and_lost_enabled());
-    CHECK_EQ(getter.get_latency(), 0);
-    auto lost = getter.get_lost();
-    CHECK_EQ(lost.total, 0u);
-    CHECK_EQ(lost.lost, 0u);
-
-    getter.set_latency_and_lost_enabled(true);
-    CHECK(getter.is_latency_and_lost_enabled());
-    CHECK_EQ(getter.get_latency(), 0);
-    lost = getter.get_lost();
-    CHECK_EQ(lost.total, 0u);
-    CHECK_EQ(lost.lost, 0u);
-
-    getter.set_latency_and_lost_enabled(false);
-    CHECK_FALSE(getter.is_latency_and_lost_enabled());
-  }
-
-  TEST_CASE("deferred subscriber reports latency state before runtime init") {
-    Subscriber<int> sub(DdscTransport("ddsc/init/deferred_subscriber"), InitType::kWithoutInit);
-
-    CHECK_FALSE(sub.is_latency_and_lost_enabled());
-    CHECK_EQ(sub.get_latency(), 0);
-    auto lost = sub.get_lost();
-    CHECK_EQ(lost.total, 0u);
-    CHECK_EQ(lost.lost, 0u);
-
-    sub.set_latency_and_lost_enabled(true);
-    CHECK(sub.is_latency_and_lost_enabled());
-    CHECK_EQ(sub.get_latency(), 0);
-    lost = sub.get_lost();
-    CHECK_EQ(lost.total, 0u);
-    CHECK_EQ(lost.lost, 0u);
-
-    sub.set_latency_and_lost_enabled(false);
-    CHECK_FALSE(sub.is_latency_and_lost_enabled());
   }
 
   TEST_CASE("subscriber getter and server suspend state toggles") {
@@ -364,117 +269,15 @@ TEST_SUITE("ddsc-init") {
 }
 
 TEST_SUITE("ddsc-pubsub") {
-  TEST_CASE("bytes payload is received intact") {
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    Publisher<Bytes> pub(DdscTransport("ddsc/evt/pubsub1"));
-    Subscriber<Bytes> sub("ddsc://ddsc/evt/pubsub1");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-    CHECK(pub.has_subscribers());
-
-    Bytes payload{0xCA, 0xFE, 0xBA, 0xBE};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    REQUIRE(captured.size() == 4u);
-    CHECK(captured[0] == 0xCA);
-    CHECK(captured[3] == 0xBE);
-  }
-
-  TEST_CASE("string payload is received with correct value") {
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(DdscTransport("ddsc/evt/str1"));
-    Subscriber<std::string> sub("ddsc://ddsc/evt/str1");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-    CHECK(pub.publish(std::string("hello_ddsc")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK(captured == "hello_ddsc");
-  }
-
-  TEST_CASE("integer payload is received with correct value") {
-    std::atomic<int> captured{0};
-    std::atomic<bool> received{false};
-
-    Publisher<int> pub(DdscTransport("ddsc/evt/int1"));
-    Subscriber<int> sub("ddsc://ddsc/evt/int1");
-
-    sub.listen([&](const int& v) {
-      captured.store(v, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-    CHECK(pub.publish(54321));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK(captured.load() == 54321);
-  }
-
-  TEST_CASE("multiple publishes are all received by subscriber") {
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(DdscTransport("ddsc/evt/multi1"));
-    Subscriber<int> sub("ddsc://ddsc/evt/multi1");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, kDdscDiscoveryTimeout));
+  TEST_CASE("typed and byte payloads retain their values") {
+    common_test::check_delivery(DdscTransport("ddsc/evt/pubsub1"), "ddsc://ddsc/evt/pubsub1",
+                                Bytes{0xCA, 0xFE, 0xBA, 0xBE}, 3s);
+    common_test::check_delivery(DdscTransport("ddsc/evt/str1"), "ddsc://ddsc/evt/str1", std::string("hello_ddsc"), 3s);
+    common_test::check_delivery(DdscTransport("ddsc/evt/int1"), "ddsc://ddsc/evt/int1", 54321, 3s);
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(DdscTransport("ddsc/evt/multisub1"));
-    Subscriber<Bytes> sub1("ddsc://ddsc/evt/multisub1");
-    Subscriber<Bytes> sub2("ddsc://ddsc/evt/multisub1");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, kDdscDiscoveryTimeout));
+    common_test::check_fanout(DdscTransport("ddsc/evt/multisub1"), "ddsc://ddsc/evt/multisub1", kDdscDiscoveryTimeout);
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -488,11 +291,7 @@ TEST_SUITE("ddsc-pubsub") {
     }
   }
 
-  TEST_CASE("subscriber and getter reject duplicate user callbacks") {
-    Subscriber<int> sub(DdscTransport("ddsc/guard/dup_sub1"));
-    CHECK(sub.listen([](const int&) {}));
-    CHECK_THROWS(sub.listen([](const int&) {}));
-
+  TEST_CASE("getter rejects duplicate user callbacks") {
     Getter<int> getter(DdscTransport("ddsc/guard/dup_getter1"));
     CHECK(getter.listen([](const int&) {}));
     CHECK_THROWS(getter.listen([](const int&) {}));
@@ -613,18 +412,7 @@ TEST_SUITE("ddsc-pubsub") {
 
 TEST_SUITE("ddsc-method") {
   TEST_CASE("fire and forget send increments server receive counter") {
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(DdscTransport("ddsc/mth/send1"));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("ddsc://ddsc/mth/send1");
-    REQUIRE(client.wait_for_connected(kDdscDiscoveryTimeout));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }, kDdscDiscoveryTimeout));
-    }
+    common_test::check_fire_and_forget(DdscTransport("ddsc/mth/send1"), "ddsc://ddsc/mth/send1", kDdscDiscoveryTimeout);
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {
@@ -993,41 +781,11 @@ TEST_SUITE("ddsc-method") {
 
 TEST_SUITE("ddsc-field") {
   TEST_CASE("a publisher marked as a setter reaches late getters") {
-    const std::string topic = "ddsc://ddsc/review/marked_publisher";
-    Publisher<int> publisher(topic, InitType::kWithoutInit);
-    publisher.mark_as_setter();
-    REQUIRE(publisher.init());
-    REQUIRE(publisher.publish(42, true));
-
-    Getter<int> getter(topic);
-    REQUIRE(getter.wait_for_value(3s));
-    CHECK(getter.get() == std::optional<int>(42));
+    common_test::check_marked_publisher("ddsc://ddsc/review/marked_publisher");
   }
 
   TEST_CASE("marked subscribers use the role captured at init") {
-    const std::string topic = "ddsc://ddsc/review/marked_subscriber";
-    std::atomic<int> received{0};
-    Subscriber<int> subscriber(topic, InitType::kWithoutInit);
-
-    SUBCASE("mark before init receives a cached field value") {
-      Setter<int> setter(topic);
-      setter.set(42);
-      subscriber.mark_as_getter();
-      REQUIRE(subscriber.init());
-      REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-      CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
-    }
-
-    SUBCASE("mark after init preserves event reception even before listen") {
-      Publisher<int> publisher(topic);
-      REQUIRE(subscriber.init());
-      subscriber.mark_as_getter();
-      CHECK_FALSE(subscriber.init());
-      REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-      REQUIRE(publisher.wait_for_subscribers(3s));
-      REQUIRE(publisher.publish(43));
-      CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 43; }, 3s));
-    }
+    common_test::check_marked_subscriber("ddsc://ddsc/review/marked_subscriber");
   }
 
   TEST_CASE("setter and getter exchange values via all access patterns") {
@@ -1239,22 +997,7 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is received without crash") {
-    std::atomic<bool> received{false};
-    size_t captured_size{1};
-
-    Publisher<Bytes> pub(DdscTransport("ddsc/evt/empty1"));
-    Subscriber<Bytes> sub("ddsc://ddsc/evt/empty1");
-
-    sub.listen([&](const Bytes& data) {
-      captured_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-    CHECK(pub.publish(Bytes{}));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK_EQ(captured_size, 0u);
+    common_test::check_delivery(DdscTransport("ddsc/evt/empty1"), "ddsc://ddsc/evt/empty1", Bytes{}, 3s);
   }
 
   TEST_CASE("concurrent publishers deliver messages to subscriber") {

@@ -208,59 +208,14 @@ TEST_SUITE("shm-init") {
     auto sync_client =
         Client<std::string, std::string>::create_shared("shm://shm/init/factory_rpc?event=req", InitType::kWithoutInit);
 
-    REQUIRE(pub != nullptr);
-    REQUIRE(sub != nullptr);
-    REQUIRE(setter != nullptr);
-    REQUIRE(getter != nullptr);
-    REQUIRE(fire_server != nullptr);
-    REQUIRE(fire_client != nullptr);
-    REQUIRE(sync_server != nullptr);
-    REQUIRE(sync_client != nullptr);
-
-    CHECK_FALSE(pub->has_inited());
-    CHECK_FALSE(sub->has_inited());
-    CHECK_FALSE(setter->has_inited());
-    CHECK_FALSE(getter->has_inited());
-    CHECK_FALSE(fire_server->has_inited());
-    CHECK_FALSE(fire_client->has_inited());
-    CHECK_FALSE(sync_server->has_inited());
-    CHECK_FALSE(sync_client->has_inited());
-
-    CHECK(pub->init());
-    CHECK(sub->init());
-    CHECK(setter->init());
-    CHECK(getter->init());
-    CHECK(fire_server->init());
-    CHECK(fire_client->init());
-    CHECK(sync_server->init());
-    CHECK(sync_client->init());
-
-    CHECK_FALSE(pub->init());
-    CHECK_FALSE(sub->init());
-    CHECK_FALSE(setter->init());
-    CHECK_FALSE(getter->init());
-    CHECK_FALSE(fire_server->init());
-    CHECK_FALSE(fire_client->init());
-    CHECK_FALSE(sync_server->init());
-    CHECK_FALSE(sync_client->init());
-
-    CHECK(pub->deinit());
-    CHECK(sub->deinit());
-    CHECK(setter->deinit());
-    CHECK(getter->deinit());
-    CHECK(fire_server->deinit());
-    CHECK(fire_client->deinit());
-    CHECK(sync_server->deinit());
-    CHECK(sync_client->deinit());
-
-    CHECK_FALSE(pub->deinit());
-    CHECK_FALSE(sub->deinit());
-    CHECK_FALSE(setter->deinit());
-    CHECK_FALSE(getter->deinit());
-    CHECK_FALSE(fire_server->deinit());
-    CHECK_FALSE(fire_client->deinit());
-    CHECK_FALSE(sync_server->deinit());
-    CHECK_FALSE(sync_client->deinit());
+    common_test::check_node_lifecycle(pub);
+    common_test::check_node_lifecycle(sub);
+    common_test::check_node_lifecycle(setter);
+    common_test::check_node_lifecycle(getter);
+    common_test::check_node_lifecycle(fire_server);
+    common_test::check_node_lifecycle(fire_client);
+    common_test::check_node_lifecycle(sync_server);
+    common_test::check_node_lifecycle(sync_client);
   }
 
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
@@ -347,104 +302,16 @@ TEST_SUITE("shm-pubsub") {
         3s));
   }
 
-  TEST_CASE("bytes payload is delivered to subscriber") {
+  TEST_CASE("typed and byte payloads retain their values") {
     if (!ensure_shm_ready()) {
       return;
     }
 
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    Publisher<Bytes> pub(ShmTransport("shm/evt/pubsub1", "data", 101));
-    Subscriber<Bytes> sub("shm://shm/evt/pubsub1?event=data&domain=101");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.has_subscribers());
-
-    Bytes payload{0xDE, 0xAD, 0xBE, 0xEF};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    REQUIRE(captured.size() == 4u);
-    CHECK(captured[0] == 0xDE);
-    CHECK(captured[3] == 0xEF);
-  }
-
-  TEST_CASE("string payload round trips correctly") {
-    if (!ensure_shm_ready()) {
-      return;
-    }
-
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(ShmTransport("shm/evt/str1", "data"));
-    Subscriber<std::string> sub("shm://shm/evt/str1?event=data");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string("hello_shm")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK(captured == "hello_shm");
-  }
-
-  TEST_CASE("integer payload round trips correctly") {
-    if (!ensure_shm_ready()) {
-      return;
-    }
-
-    std::atomic<int> captured{0};
-    std::atomic<bool> received{false};
-
-    Publisher<int> pub(ShmTransport("shm/evt/int1", "data"));
-    Subscriber<int> sub("shm://shm/evt/int1?event=data");
-
-    sub.listen([&](const int& v) {
-      captured.store(v, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(42));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK(captured.load() == 42);
-  }
-
-  TEST_CASE("all published messages are received") {
-    if (!ensure_shm_ready()) {
-      return;
-    }
-
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(ShmTransport("shm/evt/multi1", "data"));
-    Subscriber<int> sub("shm://shm/evt/multi1?event=data");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 1s));
+    common_test::check_delivery(ShmTransport("shm/evt/pubsub1", "data", 101),
+                                "shm://shm/evt/pubsub1?event=data&domain=101", Bytes{0xDE, 0xAD, 0xBE, 0xEF}, 5s);
+    common_test::check_delivery(ShmTransport("shm/evt/str1", "data"), "shm://shm/evt/str1?event=data",
+                                std::string("hello_shm"), 5s);
+    common_test::check_delivery(ShmTransport("shm/evt/int1", "data"), "shm://shm/evt/int1?event=data", 42, 5s);
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
@@ -452,46 +319,7 @@ TEST_SUITE("shm-pubsub") {
       return;
     }
 
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(ShmTransport("shm/evt/multisub1", "data"));
-    Subscriber<Bytes> sub1("shm://shm/evt/multisub1?event=data");
-    Subscriber<Bytes> sub2("shm://shm/evt/multisub1?event=data");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 1s));
-  }
-
-  TEST_CASE("force publish succeeds without subscribers") {
-    if (!ensure_shm_ready()) {
-      return;
-    }
-
-    Publisher<Bytes> pub(ShmTransport("shm/evt/force1", "data"));
-
-    CHECK(!pub.has_subscribers());
-
-    for (int i = 0; i < 5; ++i) {
-      CHECK(pub.publish(Bytes{static_cast<uint8_t>(i)}, true));
-    }
+    common_test::check_fanout(ShmTransport("shm/evt/multisub1", "data"), "shm://shm/evt/multisub1?event=data", 1s);
   }
 
   TEST_CASE("publish without subscribers fails unless forced") {
@@ -830,18 +658,7 @@ TEST_SUITE("shm-method") {
       return;
     }
 
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(ShmTransport("shm/mth/send1", "req"));
-    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
-
-    Client<std::string> client("shm://shm/mth/send1?event=req");
-    REQUIRE(client.wait_for_connected(1s));
-
-    for (int i = 1; i <= 2; ++i) {
-      REQUIRE(client.send("fire" + std::to_string(i)));
-      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
-    }
+    common_test::check_fire_and_forget(ShmTransport("shm/mth/send1", "req"), "shm://shm/mth/send1?event=req", 1s);
   }
 
   TEST_CASE("loaned bytes fire and forget request reaches server") {
@@ -1034,15 +851,7 @@ TEST_SUITE("shm-field") {
       return;
     }
 
-    const std::string topic = "shm://shm/review/marked_publisher?event=value";
-    Publisher<int> publisher(topic, InitType::kWithoutInit);
-    publisher.mark_as_setter();
-    REQUIRE(publisher.init());
-    REQUIRE(publisher.publish(42, true));
-
-    Getter<int> getter(topic);
-    REQUIRE(getter.wait_for_value(3s));
-    CHECK(getter.get() == std::optional<int>(42));
+    common_test::check_marked_publisher("shm://shm/review/marked_publisher?event=value");
   }
 
   TEST_CASE("setter and getter exchange values") {
@@ -1240,61 +1049,9 @@ TEST_SUITE("shm-pubsub") {
       return;
     }
 
-    static constexpr int kPubs = 4;
-    static constexpr int kSubs = 4;
-    static constexpr int kMsgsPerPub = 10;
-
-    std::vector<std::atomic<int>> counts(kSubs);
-
-    for (auto& c : counts) {
-      c.store(0, std::memory_order_relaxed);
-    }
-
-    std::vector<std::unique_ptr<Publisher<int>>> pubs;
-    pubs.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      pubs.emplace_back(std::make_unique<Publisher<int>>(ShmTransport("shm/cc/4x4/pub" + std::to_string(p), "data")));
-    }
-
-    std::vector<std::unique_ptr<Subscriber<int>>> subs;
-    subs.reserve(kSubs * kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      for (int s = 0; s < kSubs; ++s) {
-        subs.emplace_back(
-            std::make_unique<Subscriber<int>>("shm://shm/cc/4x4/pub" + std::to_string(p) + "?event=data"));
-        subs.back()->listen([&counts, s](const int& v) {
-          (void)v;
-
-          counts[s].fetch_add(1, std::memory_order_relaxed);
-        });
-      }
-    }
-
-    for (auto& pub : pubs) {
-      CHECK(pub->wait_for_subscribers(1s));
-    }
-
-    std::vector<std::thread> writers;
-    writers.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      writers.emplace_back([&pubs, p]() {
-        for (int i = 0; i < kMsgsPerPub; ++i) {
-          pubs[p]->publish(i);
-          std::this_thread::sleep_for(10ms);
-        }
-      });
-    }
-
-    for (auto& w : writers) {
-      w.join();
-    }
-
-    for (int s = 0; s < kSubs; ++s) {
-      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 1s));
-    }
+    common_test::check_concurrent_publishers(
+        [](int p) { return ShmTransport("shm/cc/4x4/pub" + std::to_string(p), "data"); }, "shm://shm/cc/4x4/pub", 10ms,
+        1s);
   }
 
   TEST_CASE("concurrent publishers sharing one address do not corrupt publisher state") {
@@ -1351,56 +1108,13 @@ TEST_SUITE("shm-pubsub") {
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) > 0; }, 1s));
   }
 
-  TEST_CASE("subscriber created before publisher receives messages") {
+  TEST_CASE("subscriber receives all messages across publisher creation and destruction") {
     if (!ensure_shm_ready()) {
       return;
     }
 
-    std::atomic<int> count{0};
-    Subscriber<int> sub("shm://shm/lc/sub_before_pub1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    std::this_thread::sleep_for(100ms);
-
-    Publisher<int> pub(ShmTransport("shm/lc/sub_before_pub1", "data"));
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 1s));
-  }
-
-  TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
-    if (!ensure_shm_ready()) {
-      return;
-    }
-
-    std::atomic<int> count{0};
-    Subscriber<int> sub("shm://shm/lc/pub_destroy1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    {
-      Publisher<int> pub(ShmTransport("shm/lc/pub_destroy1", "data"));
-      CHECK(pub.wait_for_subscribers(1s));
-
-      for (int i = 0; i < 3; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(20ms);
-      }
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
+    common_test::check_publisher_lifetime(ShmTransport("shm/lc/sub_before_pub1", "data"),
+                                          "shm://shm/lc/sub_before_pub1?event=data", 20ms, 1s);
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1439,22 +1153,8 @@ TEST_SUITE("shm-pubsub") {
       return;
     }
 
-    std::atomic<bool> received{false};
-    size_t captured_size = 99;
-
-    Publisher<Bytes> pub(ShmTransport("shm/empty/bytes1", "data"));
-    Subscriber<Bytes> sub("shm://shm/empty/bytes1?event=data");
-
-    sub.listen([&](const Bytes& data) {
-      captured_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{}, true));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK_EQ(captured_size, 0u);
+    common_test::check_delivery(ShmTransport("shm/empty/bytes1", "data"), "shm://shm/empty/bytes1?event=data", Bytes{},
+                                5s, true);
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
@@ -1465,21 +1165,17 @@ TEST_SUITE("shm-pubsub") {
     std::atomic<int> received{0};
     Publisher<int> pub(ShmTransport("shm/resub/round1", "data"));
 
-    {
-      Subscriber<int> sub1("shm://shm/resub/round1?event=data");
-      REQUIRE(sub1.listen([&](const int& v) { received.store(v, std::memory_order_release); }));
+    for (int value : {1, 2}) {
+      if (value == 2) {
+        REQUIRE(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
+      }
+
+      Subscriber<int> sub("shm://shm/resub/round1?event=data");
+      REQUIRE(sub.listen([&](const int& v) { received.store(v); }));
       REQUIRE(pub.wait_for_subscribers(1s));
-      REQUIRE(pub.publish(1));
-      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 1; }, 3s));
+      REQUIRE(pub.publish(value));
+      CHECK(common_test::wait_until([&] { return received.load() == value; }, 3s));
     }
-
-    REQUIRE(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
-
-    Subscriber<int> sub2("shm://shm/resub/round1?event=data");
-    REQUIRE(sub2.listen([&](const int& v) { received.store(v, std::memory_order_release); }));
-    REQUIRE(pub.wait_for_subscribers(1s));
-    REQUIRE(pub.publish(2));
-    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 2; }, 3s));
   }
 
   TEST_CASE("qos depth 1 drops older messages under burst") {

@@ -269,28 +269,13 @@ TEST_SUITE("shm2-pubsub") {
     REQUIRE(result.wait_for(2s) == std::future_status::ready);
   }
 
-  TEST_CASE("bytes payload is delivered to subscriber") {
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    Publisher<Bytes> pub(Shm2Transport("shm2/evt/pubsub1", "data", 0, 0, 0, 0, 1024));
-    Subscriber<Bytes> sub("shm2://shm2/evt/pubsub1?event=data#1K");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.has_subscribers());
-
-    Bytes payload{0xDE, 0xAD, 0xBE, 0xEF};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    REQUIRE(captured.size() == 4u);
-    CHECK(captured[0] == 0xDE);
-    CHECK(captured[3] == 0xEF);
+  TEST_CASE("typed and byte payloads retain their values") {
+    common_test::check_delivery(Shm2Transport("shm2/evt/pubsub1", "data", 0, 0, 0, 0, 1024),
+                                "shm2://shm2/evt/pubsub1?event=data#1K", Bytes{0xDE, 0xAD, 0xBE, 0xEF}, 5s);
+    common_test::check_delivery(Shm2Transport("shm2/evt/str1", "data", 0, 0, 0, 0, 512),
+                                "shm2://shm2/evt/str1?event=data#512", std::string("hello_shm2"), 5s);
+    common_test::check_delivery(Shm2Transport("shm2/evt/int1", "data", 0, 0, 0, 0, 128),
+                                "shm2://shm2/evt/int1?event=data", 9999, 5s);
   }
 
 #ifndef _WIN32
@@ -340,93 +325,9 @@ TEST_SUITE("shm2-pubsub") {
   }
 #endif
 
-  TEST_CASE("string payload round trips correctly") {
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<std::string> pub(Shm2Transport("shm2/evt/str1", "data", 0, 0, 0, 0, 512));
-    Subscriber<std::string> sub("shm2://shm2/evt/str1?event=data#512");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string("hello_shm2")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK(captured == "hello_shm2");
-  }
-
-  TEST_CASE("integer payload round trips correctly") {
-    std::atomic<int> captured{0};
-    std::atomic<bool> received{false};
-
-    Publisher<int> pub(Shm2Transport("shm2/evt/int1", "data", 0, 0, 0, 0, 128));
-    Subscriber<int> sub("shm2://shm2/evt/int1?event=data");
-
-    sub.listen([&](const int& v) {
-      captured.store(v, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(9999));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK(captured.load() == 9999);
-  }
-
-  TEST_CASE("all published messages are received") {
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(Shm2Transport("shm2/evt/multi1", "data", 0, 0, 0, 0, 128));
-    Subscriber<int> sub("shm2://shm2/evt/multi1?event=data");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 1s));
-  }
-
   TEST_CASE("multiple subscribers each receive all messages") {
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<Bytes> pub(Shm2Transport("shm2/evt/multisub1", "data", 0, 0, 0, 0, 1024));
-    Subscriber<Bytes> sub1("shm2://shm2/evt/multisub1?event=data#1K");
-    Subscriber<Bytes> sub2("shm2://shm2/evt/multisub1?event=data#1K");
-
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 3; ++i) {
-      pub.publish(Bytes{static_cast<uint8_t>(i)});
-      std::this_thread::sleep_for(30ms);
-    }
-
-    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 1s));
+    common_test::check_fanout(Shm2Transport("shm2/evt/multisub1", "data", 0, 0, 0, 0, 1024),
+                              "shm2://shm2/evt/multisub1?event=data#1K", 1s);
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
@@ -805,15 +706,7 @@ TEST_SUITE("shm2-method") {
 
 TEST_SUITE("shm2-field") {
   TEST_CASE("a publisher marked as a setter reaches late getters") {
-    const std::string topic = "shm2://shm2/review/marked_publisher?event=value#512";
-    Publisher<int> publisher(topic, InitType::kWithoutInit);
-    publisher.mark_as_setter();
-    REQUIRE(publisher.init());
-    REQUIRE(publisher.publish(42, true));
-
-    Getter<int> getter(topic);
-    REQUIRE(getter.wait_for_value(3s));
-    CHECK(getter.get() == std::optional<int>(42));
+    common_test::check_marked_publisher("shm2://shm2/review/marked_publisher?event=value#512");
   }
 
   TEST_CASE("a subscriber marked as a getter receives cached field updates") {
@@ -1076,106 +969,14 @@ TEST_SUITE("shm2-init") {
 
 TEST_SUITE("shm2-pubsub") {
   TEST_CASE("concurrent 4 publishers 4 subscribers deliver all messages") {
-    static constexpr int kPubs = 4;
-    static constexpr int kSubs = 4;
-    static constexpr int kMsgsPerPub = 10;
-
-    std::vector<std::atomic<int>> counts(kSubs);
-
-    for (auto& c : counts) {
-      c.store(0, std::memory_order_relaxed);
-    }
-
-    std::vector<std::unique_ptr<Publisher<int>>> pubs;
-    pubs.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      pubs.emplace_back(std::make_unique<Publisher<int>>(
-          Shm2Transport("shm2/cc/4x4/pub" + std::to_string(p), "data", 0, 0, 0, 0, 128)));
-    }
-
-    std::vector<std::unique_ptr<Subscriber<int>>> subs;
-    subs.reserve(kSubs * kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      for (int s = 0; s < kSubs; ++s) {
-        subs.emplace_back(
-            std::make_unique<Subscriber<int>>("shm2://shm2/cc/4x4/pub" + std::to_string(p) + "?event=data"));
-        subs.back()->listen([&counts, s](const int& v) {
-          (void)v;
-
-          counts[s].fetch_add(1, std::memory_order_relaxed);
-        });
-      }
-    }
-
-    for (auto& pub : pubs) {
-      CHECK(pub->wait_for_subscribers(1s));
-    }
-
-    std::vector<std::thread> writers;
-    writers.reserve(kPubs);
-
-    for (int p = 0; p < kPubs; ++p) {
-      writers.emplace_back([&pubs, p]() {
-        for (int i = 0; i < kMsgsPerPub; ++i) {
-          pubs[p]->publish(i);
-          std::this_thread::sleep_for(10ms);
-        }
-      });
-    }
-
-    for (auto& w : writers) {
-      w.join();
-    }
-
-    for (int s = 0; s < kSubs; ++s) {
-      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 1s));
-    }
+    common_test::check_concurrent_publishers(
+        [](int p) { return Shm2Transport("shm2/cc/4x4/pub" + std::to_string(p), "data", 0, 0, 0, 0, 128); },
+        "shm2://shm2/cc/4x4/pub", 10ms, 1s);
   }
 
-  TEST_CASE("subscriber created before publisher receives messages") {
-    std::atomic<int> count{0};
-    Subscriber<int> sub("shm2://shm2/lc/sub_before_pub1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    std::this_thread::sleep_for(100ms);
-
-    Publisher<int> pub(Shm2Transport("shm2/lc/sub_before_pub1", "data", 0, 0, 0, 0, 128));
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 1s));
-  }
-
-  TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
-    std::atomic<int> count{0};
-    Subscriber<int> sub("shm2://shm2/lc/pub_destroy1?event=data");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    {
-      Publisher<int> pub(Shm2Transport("shm2/lc/pub_destroy1", "data", 0, 0, 0, 0, 128));
-      CHECK(pub.wait_for_subscribers(1s));
-
-      for (int i = 0; i < 3; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(20ms);
-      }
-    }
-
-    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
+  TEST_CASE("subscriber receives all messages across publisher creation and destruction") {
+    common_test::check_publisher_lifetime(Shm2Transport("shm2/lc/sub_before_pub1", "data", 0, 0, 0, 0, 128),
+                                          "shm2://shm2/lc/sub_before_pub1?event=data", 20ms, 1s);
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1229,41 +1030,21 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is delivered and size is zero") {
-    std::atomic<bool> received{false};
-    size_t captured_size = 99;
-
-    Publisher<Bytes> pub(Shm2Transport("shm2/empty/bytes1", "data", 0, 0, 0, 0, 256));
-    Subscriber<Bytes> sub("shm2://shm2/empty/bytes1?event=data#256");
-
-    sub.listen([&](const Bytes& data) {
-      captured_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{}, true));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK_EQ(captured_size, 0u);
+    common_test::check_delivery(Shm2Transport("shm2/empty/bytes1", "data", 0, 0, 0, 0, 256),
+                                "shm2://shm2/empty/bytes1?event=data#256", Bytes{}, 5s, true);
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
     std::atomic<int> received{0};
     Publisher<int> pub(Shm2Transport("shm2/resub/round1", "data", 0, 0, 0, 0, 128));
 
-    {
-      Subscriber<int> sub1("shm2://shm2/resub/round1?event=data");
-      sub1.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
-      CHECK(pub.wait_for_subscribers(1s));
-      pub.publish(1);
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 1; }, 1s));
+    for (int value : {1, 2}) {
+      Subscriber<int> sub("shm2://shm2/resub/round1?event=data");
+      REQUIRE(sub.listen([&](const int& v) { received.store(v); }));
+      REQUIRE(pub.wait_for_subscribers(1s));
+      REQUIRE(pub.publish(value));
+      CHECK(common_test::wait_until([&] { return received.load() == value; }, 1s));
     }
-
-    Subscriber<int> sub2("shm2://shm2/resub/round1?event=data");
-    sub2.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
-    CHECK(pub.wait_for_subscribers(1s));
-    pub.publish(2);
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 2; }, 1s));
   }
 }
 

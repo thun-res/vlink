@@ -157,47 +157,12 @@ TEST_SUITE("intra-init") {
     auto setter = Setter<int>::create_unique("intra://factory_field", InitType::kWithoutInit);
     auto getter = Getter<int>::create_shared("intra://factory_field", InitType::kWithoutInit);
 
-    REQUIRE(pub != nullptr);
-    REQUIRE(sub != nullptr);
-    REQUIRE(server != nullptr);
-    REQUIRE(client != nullptr);
-    REQUIRE(setter != nullptr);
-    REQUIRE(getter != nullptr);
-
-    CHECK_FALSE(pub->has_inited());
-    CHECK_FALSE(sub->has_inited());
-    CHECK_FALSE(server->has_inited());
-    CHECK_FALSE(client->has_inited());
-    CHECK_FALSE(setter->has_inited());
-    CHECK_FALSE(getter->has_inited());
-
-    CHECK(pub->init());
-    CHECK(sub->init());
-    CHECK(server->init());
-    CHECK(client->init());
-    CHECK(setter->init());
-    CHECK(getter->init());
-
-    CHECK_FALSE(pub->init());
-    CHECK_FALSE(sub->init());
-    CHECK_FALSE(server->init());
-    CHECK_FALSE(client->init());
-    CHECK_FALSE(setter->init());
-    CHECK_FALSE(getter->init());
-
-    CHECK(pub->deinit());
-    CHECK(sub->deinit());
-    CHECK(server->deinit());
-    CHECK(client->deinit());
-    CHECK(setter->deinit());
-    CHECK(getter->deinit());
-
-    CHECK_FALSE(pub->deinit());
-    CHECK_FALSE(sub->deinit());
-    CHECK_FALSE(server->deinit());
-    CHECK_FALSE(client->deinit());
-    CHECK_FALSE(setter->deinit());
-    CHECK_FALSE(getter->deinit());
+    common_test::check_node_lifecycle(pub);
+    common_test::check_node_lifecycle(sub);
+    common_test::check_node_lifecycle(server);
+    common_test::check_node_lifecycle(client);
+    common_test::check_node_lifecycle(setter);
+    common_test::check_node_lifecycle(getter);
   }
 
   TEST_CASE("inactive nodes reject sends and loans") {
