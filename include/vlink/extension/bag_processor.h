@@ -45,7 +45,7 @@
  * decompress, URL / serialisation-type rewrite) is likewise the plugin's job, applied before @c push()
  * or inside the output callback before it forwards the frame.
  *
- * The oldest cached frame is released only once the data-plane-time span between the oldest and
+ * Unless the size threshold forces output, a frame is released once the data-plane-time span between the oldest and
  * newest cached frames reaches @c Config::min_cache_time, giving a late-but-earlier frame a chance to
  * slot ahead of already-cached later frames.  Before the first valid data-plane timestamp, the canonical
  * @c Frame::timestamp advances the window and orders missing-time frames so streams without embedded
@@ -80,7 +80,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <mutex>
 
 #include "../impl/types.h"
 
@@ -114,7 +113,7 @@ class VLINK_EXPORT BagProcessor {
    */
   struct Config final {
     int64_t min_cache_time{500};                    ///< Data-plane-time span to accumulate, in milliseconds.
-    int64_t max_cache_size{1024LL * 1024LL * 256};  ///< Maximum total payload bytes held (default 256 MiB).
+    int64_t max_cache_size{1024LL * 1024LL * 256};  ///< Payload byte threshold for output, checked after insertion.
     int64_t max_jump_time{60LL * 60LL * 1000LL};    ///< Max absolute data-plane-time jump, in milliseconds.
 
     Config() {}  // NOLINT(modernize-use-equals-default)
@@ -129,6 +128,7 @@ class VLINK_EXPORT BagProcessor {
 
   /**
    * @brief Drains remaining frames in data-plane-time order and joins the worker thread.
+   * @note Destruction inside the output callback discards the tail and detaches the worker.
    */
   ~BagProcessor();
 
@@ -155,6 +155,8 @@ class VLINK_EXPORT BagProcessor {
    *
    * @param data_timestamp Reorder key in microseconds (the data-plane time), or negative when missing.
    * @param frame          Frame to cache; @c Frame::timestamp is the canonical time before remapping.
+   * @throw std::runtime_error If the output callback would block waiting for its own worker.
+   * @throw std::bad_alloc If the frame cannot be copied into the cache.
    */
   void push(int64_t data_timestamp, const Frame& frame);
 
@@ -167,7 +169,10 @@ class VLINK_EXPORT BagProcessor {
    * so buffered tail frames are emitted before teardown.  Draining also resets the timestamp-resolution
    * anchors, so the next @c push() starts a fresh timeline -- @c flush() marks a file boundary, letting one
    * processor instance serve consecutive bag files.  Do not @c push() concurrently with @c flush(): frames
-   * racing the boundary belong to no defined timeline.  A no-op before callback registration or shutdown.
+   * racing the boundary belong to no defined timeline.  Concurrent flush and reset requests are serialized.
+   * A no-op before callback registration or during shutdown.
+   * @throw std::exception The first exception derived from @c std::exception thrown by the output callback
+   *        in this segment is rethrown after draining.
    */
   void flush();
 
@@ -175,7 +180,7 @@ class VLINK_EXPORT BagProcessor {
    * @brief Synchronously discards every buffered frame and starts a fresh timestamp timeline.
    *
    * @details
-   * Waits for any output callback already in progress, clears the cache without emitting it, and resets
+   * Waits for any output callback already in progress, discards cached frames and pending errors, and resets
    * all data-time resolution and output timestamp anchors.  Read-side plugins use this at the start of a
    * new playback session so frames retained by an interrupted stop or jump cannot enter the next timeline.
    * Do not call this from the processor's output callback or concurrently with @c push().  A no-op before
@@ -184,16 +189,6 @@ class VLINK_EXPORT BagProcessor {
   void reset();
 
  private:
-  bool on_check();
-
-  void on_output(std::unique_lock<std::mutex>& lock, bool at_end);
-
-  void on_run();
-
-  void on_exec(bool at_end);
-
-  void reset_timeline();
-
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

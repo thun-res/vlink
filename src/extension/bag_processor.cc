@@ -26,8 +26,11 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -43,6 +46,7 @@ struct BagProcessor::Impl final {
       kNone = 0,
       kFlush = 1,
       kReset = 2,
+      kDone = 3,
     };
 
     struct CacheEntry final {
@@ -53,6 +57,7 @@ struct BagProcessor::Impl final {
 
     BagProcessor::Config config;
     BagProcessor::OutputCallback output_callback;
+    std::exception_ptr output_error;
     std::deque<CacheEntry> data_queue;
     std::mutex mtx;
     ConditionVariable cv;
@@ -149,10 +154,56 @@ struct BagProcessor::Impl final {
 
         lock.unlock();
 
-        output_callback(frame);
+        try {
+          output_callback(frame);
+        } catch (const std::exception& e) {
+          VLOG_E_EVERY_MS(1000, "BagProcessor: Output callback failed: ", e.what());
+          lock.lock();
+
+          if (!output_error) {
+            output_error = std::current_exception();
+          }
+
+          continue;
+        }
 
         lock.lock();
       } while (at_end && !data_queue.empty() && !skip_flush_on_quit);
+    }
+
+    void synchronize(Request action) {
+      std::unique_lock lock(mtx);
+
+      if VUNLIKELY (quit_flag.load(std::memory_order_acquire) || !thread.joinable() ||
+                    thread.get_id() == std::this_thread::get_id()) {
+        return;
+      }
+
+      cv.wait(lock,
+              [this]() -> bool { return request == Request::kNone || quit_flag.load(std::memory_order_acquire); });
+
+      if VUNLIKELY (quit_flag.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      request = action;
+      cv.notify_all();
+
+      cv.wait(lock,
+              [this]() -> bool { return request == Request::kDone || quit_flag.load(std::memory_order_acquire); });
+
+      if VUNLIKELY (request != Request::kDone) {
+        return;
+      }
+
+      auto error = std::exchange(output_error, nullptr);
+      request = Request::kNone;
+      cv.notify_all();
+      lock.unlock();
+
+      if VUNLIKELY (error) {
+        std::rethrow_exception(error);
+      }
     }
 
     void on_exec(bool at_end) {
@@ -160,7 +211,8 @@ struct BagProcessor::Impl final {
 
       if VLIKELY (!at_end) {
         cv.wait(lock, [this]() -> bool {
-          return quit_flag.load(std::memory_order_acquire) || request != Request::kNone || on_check();
+          return quit_flag.load(std::memory_order_acquire) ||
+                 (request != Request::kDone && (request != Request::kNone || on_check()));
         });
 
         if VUNLIKELY (quit_flag.load(std::memory_order_acquire)) {
@@ -173,10 +225,11 @@ struct BagProcessor::Impl final {
           } else {
             data_queue.clear();
             current_size = 0;
+            output_error = nullptr;
           }
 
           reset_timeline();
-          request = Request::kNone;
+          request = Request::kDone;
 
           cv.notify_all();
 
@@ -254,27 +307,33 @@ void BagProcessor::register_output_callback(OutputCallback&& output_callback) {
 }
 
 void BagProcessor::push(int64_t data_timestamp, const Frame& frame) {
-  auto& state = *impl_->state;
+  const auto owner = impl_->state;
+  auto& state = *owner;
   std::unique_lock lock(state.mtx);
 
   if VUNLIKELY (!state.output_callback) {
     VLOG_F("BagProcessor output callback has not been registered.");
   }
 
-  if VUNLIKELY (state.current_size >= state.config.max_cache_size) {
-    VLOG_W("BagProcessor: Cache size is full, waiting to consume.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
+    return;
   }
 
-  state.cv.wait(lock, [&state]() -> bool {
-    if (state.data_queue.empty()) {
-      return true;
+  if VUNLIKELY (state.current_size >= state.config.max_cache_size && !state.data_queue.empty()) {
+    if (state.thread.get_id() == std::this_thread::get_id()) {
+      throw std::runtime_error("BagProcessor output callback cannot wait for cache space.");
     }
 
-    return state.current_size < state.config.max_cache_size || state.quit_flag.load(std::memory_order_acquire);
-  });
+    VLOG_W_EVERY_MS(1000, "BagProcessor: Cache size is full, waiting to consume.");
 
-  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
-    return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    state.cv.wait(lock, [&state]() -> bool {
+      return state.data_queue.empty() || state.current_size < state.config.max_cache_size ||
+             state.quit_flag.load(std::memory_order_acquire);
+    });
+
+    if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
+      return;
+    }
   }
 
   bool data_timestamp_valid = true;
@@ -295,15 +354,11 @@ void BagProcessor::push(int64_t data_timestamp, const Frame& frame) {
     }
   }
 
-  if (data_timestamp_valid) {
-    state.last_resolved_data_timestamp_valid = true;
-    state.last_data_timestamp = data_timestamp;
-    state.last_timestamp = frame.timestamp;
-  }
-
-  state.current_size += frame.data.size();
-
   Impl::State::CacheEntry entry{data_timestamp, frame, data_timestamp_valid};
+
+  if VUNLIKELY (entry.frame.data.real_size() != frame.data.real_size()) {
+    throw std::bad_alloc();
+  }
 
   auto iter = std::upper_bound(state.data_queue.begin(), state.data_queue.end(), entry,
                                [](const Impl::State::CacheEntry& candidate, const Impl::State::CacheEntry& queued) {
@@ -318,69 +373,25 @@ void BagProcessor::push(int64_t data_timestamp, const Frame& frame) {
                                  return candidate.data_timestamp < queued.data_timestamp;
                                });
   state.data_queue.emplace(iter, std::move(entry));
+  state.current_size += frame.data.size();
+
+  if (data_timestamp_valid) {
+    state.last_resolved_data_timestamp_valid = true;
+    state.last_data_timestamp = data_timestamp;
+    state.last_timestamp = frame.timestamp;
+  }
 
   state.cv.notify_one();
 }
 
 void BagProcessor::flush() {
-  auto& state = *impl_->state;
-  std::unique_lock lock(state.mtx);
-
-  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire) || !state.thread.joinable() ||
-                state.thread.get_id() == std::this_thread::get_id()) {
-    return;
-  }
-
-  state.cv.wait(lock, [&state]() -> bool {
-    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
-  });
-
-  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
-    return;
-  }
-
-  state.request = Impl::State::Request::kFlush;
-
-  state.cv.notify_all();
-
-  state.cv.wait(lock, [&state]() -> bool {
-    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
-  });  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  const auto state = impl_->state;
+  state->synchronize(Impl::State::Request::kFlush);
 }
 
 void BagProcessor::reset() {
-  auto& state = *impl_->state;
-  std::unique_lock lock(state.mtx);
-
-  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire) || !state.thread.joinable()) {
-    return;
-  }
-
-  state.cv.wait(lock, [&state]() -> bool {
-    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
-  });
-
-  if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
-    return;
-  }
-
-  state.request = Impl::State::Request::kReset;
-
-  state.cv.notify_all();
-
-  state.cv.wait(lock, [&state]() -> bool {
-    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
-  });  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  const auto state = impl_->state;
+  state->synchronize(Impl::State::Request::kReset);
 }
-
-bool BagProcessor::on_check() { return impl_->state->on_check(); }
-
-void BagProcessor::on_output(std::unique_lock<std::mutex>& lock, bool at_end) { impl_->state->on_output(lock, at_end); }
-
-void BagProcessor::on_run() { Impl::State::run(impl_->state); }
-
-void BagProcessor::on_exec(bool at_end) { impl_->state->on_exec(at_end); }
-
-void BagProcessor::reset_timeline() { impl_->state->reset_timeline(); }
 
 }  // namespace vlink

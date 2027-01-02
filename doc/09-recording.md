@@ -401,7 +401,9 @@ MCAP 格式的文件头内嵌 schema 与 channel 元数据并支持随机访问�
 
 ## 🧩 9.12 多文件合并回放
 
-录制按大小或时间分割会产生多个文件；多源或乱序数据需按真实数据时间重新排序时，用 `vlink::BagProcessor` 做时间滑窗重排。它维护一个缓冲窗口，将多个 reader 汇入的帧按 `push(data_timestamp, frame)` 传入的 data-plane time 升序输出，给"迟到但更早"的帧一个排到已缓存帧之前的机会。仅当窗口内最旧帧与最新帧的 data-plane time 跨度达到 `Config::min_cache_time`（默认 `500` ms）才释放最旧帧；墙钟时间绝不推进该窗口，生产者静默后的尾帧仅由显式 `flush()` 排空。`BagProcessor::Config` 另有两个可调字段：`max_cache_size`（默认 256 MiB，缓冲帧总载荷字节上限）与 `max_jump_time`（默认 1 h，data-plane time 单次跳变的绝对上限）；超过该阈值时，该帧按上一有效数据时间加录制时间 `Frame::timestamp` 的增量回退，避免异常数据时间跨越污染排序轴。输出时 `Frame::timestamp` 会映射到排序后的 data-plane-time 轴，并在单个 flush 段内保持严格单调递增；`flush()` 同步排空并重置时间锚点，`reset()` 则等待正在执行的输出回调结束、丢弃缓存而不输出并重置全部锚点。如果某帧无法提取 data-plane time，可传入负值，processor 会按上一帧的数据时间叠加 `Frame::timestamp` 差值补齐（无前序锚点时保持 `-1` 并排在最前）。`BagProcessor` 的输出回调在其独立 worker 线程触发，不得在该回调内调用 `flush()` / `reset()`，也不得让 `push()` 与边界操作并发。processor 只重排帧并映射 `Frame::timestamp`，不会改写 payload 内的时间字段；来自不同时间基准的 `time_meas` 即使各自单调，也不能据此判断全 topic 的 payload 字段全局单调。
+录制按大小或时间分割会产生多个文件；多源或乱序数据需按真实数据时间重新排序时，用 `vlink::BagProcessor` 做时间滑窗重排。它维护一个缓冲窗口，将多个 reader 汇入的帧按 `push(data_timestamp, frame)` 传入的 data-plane time 升序输出，给"迟到但更早"的帧一个排到已缓存帧之前的机会。窗口时间跨度达到 `min_cache_time`（默认 500 ms）或入队后总载荷达到 `max_cache_size`（默认 256 MiB）时释放最旧帧，单帧入队可使总量越过阈值。墙钟时间不推进窗口，静默后的尾帧可用 `flush()` 排空。数据时间跳变超过 `max_jump_time`（默认 1 h）时，按上一有效数据时间加 `Frame::timestamp` 增量回退。输出时 `Frame::timestamp` 会映射到排序后的 data-plane-time 轴，并在单个 flush 段内保持严格单调递增；`flush()` 同步排空并重置时间锚点，`reset()` 则等待正在执行的输出回调结束、丢弃缓存而不输出并重置全部锚点。如果某帧无法提取 data-plane time，可传入负值，processor 会按上一帧的数据时间叠加 `Frame::timestamp` 差值补齐（无前序锚点时保持 `-1` 并排在最前）。
+
+输出回调在独立工作线程运行。回调内的 `push()` 若需等待本线程释放容量，会抛出 `std::runtime_error`。回调抛出的首个 `std::exception` 派生异常在 `flush()` 排空后重抛，`reset()` 会丢弃待报告的异常。不要在回调内调用 `flush()` 或 `reset()`，也不要让这两个操作与 `push()` 并发。processor 只重排帧并映射 `Frame::timestamp`，不会改写 payload 内的时间字段；来自不同时间基准的 `time_meas` 即使各自单调，也不能据此判断全 topic 的 payload 字段全局单调。
 
 ```cpp
 #include <vlink/extension/bag_reader.h>

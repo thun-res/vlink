@@ -28,6 +28,7 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -634,6 +635,16 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(out.data[1], 2);
     CHECK_EQ(out.data[2], 3);
     CHECK_EQ(out.data[3], 4);
+
+    in.data = Bytes::create(0U, 128U);
+    REQUIRE_EQ(in.data.real_size(), 128U);
+    in.data.real_data()[127] = 42;
+    processor.push(2000, in);
+    in.data.clear();
+    processor.flush();
+    REQUIRE_EQ(out.data.real_size(), 128U);
+    CHECK_EQ(out.data.size(), 0U);
+    CHECK_EQ(out.data.real_data()[127], 42);
   }
 
   TEST_CASE("concurrent push preserves data-plane order") {
@@ -713,7 +724,87 @@ TEST_SUITE("extension-BagProcessor") {
     processor.reset();
   }
 
-  TEST_CASE("flush inside output callback does not self-deadlock") {
+  TEST_CASE("a full cache rejects worker feedback and flush reports the error once") {
+    BagProcessor::Config cfg;
+    cfg.max_cache_size = 4;
+    std::promise<void> second;
+    BagProcessor processor(cfg);
+
+    processor.register_output_callback([&](const Frame& frame) {
+      if (frame.timestamp == 1) {
+        processor.push(3, make_frame(3));
+      } else if (frame.timestamp == 2) {
+        second.set_value();
+      }
+    });
+
+    auto first = make_frame(1);
+    first.data = Bytes::create(1u);
+    processor.push(1, first);
+    processor.push(2, make_frame(2));
+    REQUIRE(second.get_future().wait_for(2s) == std::future_status::ready);
+
+    SUBCASE("flush reports the failure") { CHECK_THROWS_AS(processor.flush(), std::runtime_error); }
+    SUBCASE("reset discards the failure") { processor.reset(); }
+
+    processor.push(4, make_frame(4));
+    CHECK_NOTHROW(processor.flush());
+  }
+
+  TEST_CASE("flush drains the tail and reports its own error before the next request") {
+    std::promise<void> entered;
+    std::promise<void> resume;
+    auto release = resume.get_future();
+    int calls = 0;
+    BagProcessor processor;
+    processor.register_output_callback([&](const Frame&) {
+      if (++calls == 1) {
+        entered.set_value();
+        release.wait_for(3s);
+        throw std::runtime_error("output failed");
+      }
+    });
+
+    processor.push(1, make_frame(1));
+    processor.push(2, make_frame(2));
+    auto first = std::async(std::launch::async, [&processor]() { processor.flush(); });
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
+
+    bool reset = false;
+    SUBCASE("another flush") { reset = false; }
+    SUBCASE("reset") { reset = true; }
+
+    auto next = std::async(std::launch::async, [&processor, reset]() {
+      if (reset) {
+        processor.reset();
+      } else {
+        processor.flush();
+      }
+    });
+
+    CHECK(next.wait_for(10ms) == std::future_status::timeout);
+    resume.set_value();
+    CHECK_THROWS_WITH_AS(first.get(), "output failed", std::runtime_error);
+    CHECK_NOTHROW(next.get());
+    CHECK_EQ(calls, 2);
+  }
+
+  TEST_CASE("flush survives destruction from its output callback") {
+    auto processor = std::make_unique<BagProcessor>();
+    std::promise<void> destroyed;
+    auto done = destroyed.get_future();
+    processor->register_output_callback([&processor, destroyed = std::move(destroyed)](const Frame&) mutable {
+      processor.reset();
+      destroyed.set_value();
+    });
+
+    processor->push(1, make_frame(1));
+    processor->flush();
+    REQUIRE(done.wait_for(2s) == std::future_status::ready);
+    CHECK_FALSE(processor);
+  }
+
+  TEST_CASE("boundary calls inside the output callback do not self-deadlock") {
     BagProcessor::Config cfg;
     cfg.min_cache_time = 0;
     BagProcessor processor(cfg);
@@ -722,6 +813,7 @@ TEST_SUITE("extension-BagProcessor") {
     processor.register_output_callback([&](const Frame&) {
       if (callbacks.fetch_add(1, std::memory_order_acq_rel) == 0) {
         processor.flush();
+        processor.reset();
       }
     });
 
