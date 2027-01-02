@@ -458,6 +458,10 @@ void VCAPWriter::register_schema_callback(SchemaCallback&& callback) {
   std::lock_guard lock(impl_->write_mtx);
   impl_->schema_callback = std::move(callback);
   ++impl_->schema_generation;
+
+  if (impl_->schema_plugin_interface && impl_->schema_callback) {
+    clear_schema_misses(impl_->total_schema_map);
+  }
 }
 
 bool VCAPWriter::push_schema(const SchemaData& schema_data) {
@@ -899,6 +903,9 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
   }
 
   auto schema_iter = impl_->total_schema_map.end();
+  const bool plugin_descriptor = impl_->schema_plugin_interface != nullptr &&
+                                 (schema_type == SchemaType::kProtobuf || schema_type == SchemaType::kFlatbuffers);
+  bool untyped_miss = false;
 
   if (!impl_->total_schema_map.empty()) {
     const auto type_sv =
@@ -915,6 +922,8 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
       if (schema_iter == impl_->total_schema_map.end()) {
         schema_key.resize(ser_type.size() + 1);
         schema_iter = impl_->total_schema_map.find(schema_key);
+        untyped_miss = plugin_descriptor && schema_iter != impl_->total_schema_map.end() &&
+                       schema_iter->second.encoding.empty() && schema_iter->second.data.empty();
       }
     } else {
       for (auto iter = impl_->total_schema_map.begin(); iter != impl_->total_schema_map.end(); ++iter) {
@@ -932,7 +941,7 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
     }
   }
 
-  if VLIKELY (schema_iter != impl_->total_schema_map.end()) {
+  if VLIKELY (schema_iter != impl_->total_schema_map.end() && !untyped_miss) {
     schema_data.name = schema_iter->second.name;
     schema_data.encoding = schema_iter->second.encoding;
     schema_data.schema_type = schema_iter->second.schema_type;
@@ -940,6 +949,15 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
   } else if (impl_->schema_plugin_interface) {
     schema_data =
         impl_->schema_plugin_interface->search_schema(ser_type, schema_type);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    if VUNLIKELY (plugin_descriptor && impl_->schema_callback && schema_data.data.empty() &&
+                  schema_data.encoding.empty() && schema_data.schema_type == SchemaType::kUnknown) {
+      auto fallback = impl_->schema_callback(ser_type, schema_type);
+
+      if (!fallback.name.empty() && !fallback.data.empty()) {
+        schema_data = std::move(fallback);
+      }
+    }
   } else if (impl_->schema_callback) {
     schema_data = impl_->schema_callback(ser_type, schema_type);
   }
@@ -954,12 +972,15 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
     return false;
   }
 
-  if (schema_type != SchemaType::kUnknown && schema_data.encoding.empty()) {
+  if (schema_type != SchemaType::kUnknown && schema_data.encoding.empty() &&
+      (!plugin_descriptor || !schema_data.data.empty())) {
     schema_data.encoding = std::string(SchemaData::convert_type(schema_type));
   }
 
-  if (schema_data.schema_type == SchemaType::kUnknown && schema_type != SchemaType::kUnknown) {
-    schema_data.schema_type = schema_type;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if (schema_type == SchemaType::kUnknown) {
+    schema_type = schema_data.schema_type;
+  } else {
+    schema_data.schema_type = schema_type;
   }
 
   if (!schema_data.name.empty()) {

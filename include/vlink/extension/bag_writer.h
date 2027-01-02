@@ -321,6 +321,9 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   /**
    * @brief Installs the resolver invoked when an unseen serialisation type is recorded.
    *
+   * Cached schemas and plugin matches take precedence.  For explicit Protobuf and FlatBuffers types,
+   * the resolver can supply a descriptor when the plugin reports a miss.
+   *
    * @param callback Function mapping (ser_type, schema_type) to @c SchemaData.
    */
   virtual void register_schema_callback(SchemaCallback&& callback) = 0;
@@ -544,6 +547,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   friend class VCAPWriter;
 
   void do_detach_plugin(bool flush);
+
+  static void clear_schema_misses(std::unordered_map<std::string, SchemaData>& schemas);
 
   struct UrlMeta final {
     using Entry = std::unordered_map<std::string, int>::value_type;

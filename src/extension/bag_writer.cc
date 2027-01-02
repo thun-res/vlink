@@ -599,6 +599,19 @@ void BagWriter::do_detach_plugin(bool flush) {
   }
 }
 
+void BagWriter::clear_schema_misses(std::unordered_map<std::string, SchemaData>& schemas) {
+  for (auto iter = schemas.begin(); iter != schemas.end();) {
+    const auto& schema = iter->second;
+
+    if (schema.data.empty() && schema.encoding.empty() &&
+        (schema.schema_type == SchemaType::kProtobuf || schema.schema_type == SchemaType::kFlatbuffers)) {
+      iter = schemas.erase(iter);
+    } else {
+      ++iter;
+    }
+  }
+}
+
 BagWriter::UrlMeta BagWriter::intern_url_meta(const std::string& url, const std::string& ser) const {
   {
     std::shared_lock read_lock(impl_->shared_mtx);

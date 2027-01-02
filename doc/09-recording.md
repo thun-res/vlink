@@ -119,7 +119,7 @@ schema.data        = proto_file_descriptor_bytes;
 writer->push_schema(schema);
 ```
 
-亦可用 `register_schema_callback()` 注册解析器，在某 `ser_type` 首次出现时再懒加载其 schema。
+`register_schema_callback()` 可按 `ser_type` 延迟加载 schema。已缓存的 schema 和插件命中结果优先。显式指定 Protobuf 或 FlatBuffers 时，插件未命中的描述符可由后注册的解析器在后续写入时补齐。VCAP 不回改已写入的 channel 关联。
 
 ---
 

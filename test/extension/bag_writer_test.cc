@@ -2368,6 +2368,106 @@ TEST_SUITE("extension-BagWriter") {
       CHECK_EQ(second_frames.front().data.to_string(), "second-manifest");
     }
   }
+
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+  TEST_CASE("vdb steady-state schema cache invalidates on late schema callback and split method actions") {
+    ScopedWriterPath bag(".vdb");
+    BagWriter::Config config;
+    config.sync_mode = true;
+    config.compress = BagWriter::kCompressNone;
+
+    auto writer = BagWriter::create(bag.path.string(), config);
+    REQUIRE(writer != nullptr);
+
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/topic", "demo.Steady", SchemaType::kProtobuf,
+                                        ActionType::kPublish, Bytes::from_string("p1"), 1'000)),
+               1'000);
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/topic", "demo.Steady", SchemaType::kProtobuf,
+                                        ActionType::kPublish, Bytes::from_string("p2"), 2'000)),
+               2'000);
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/late_a", "demo.LateA", SchemaType::kUnknown, ActionType::kPublish,
+                                        Bytes::from_string("a1"), 2'500)),
+               2'500);
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/late_b", "raw", SchemaType::kRaw, ActionType::kPublish,
+                                        Bytes::from_string("b1"), 2'800)),
+               2'800);
+
+    const auto steady_schema = writer_schema_data("demo.Steady", SchemaType::kProtobuf, "steady schema");
+    const auto req_schema = writer_schema_data("demo.Req", SchemaType::kProtobuf, "req schema");
+    const auto resp_schema = writer_schema_data("demo.Resp", SchemaType::kProtobuf, "resp schema");
+
+    writer->register_schema_callback([&](const std::string& ser_type, SchemaType) -> SchemaData {
+      if (ser_type == "demo.Steady") {
+        return steady_schema;
+      }
+
+      if (ser_type == "demo.Req") {
+        return req_schema;
+      }
+
+      if (ser_type == "demo.Resp") {
+        return resp_schema;
+      }
+
+      return SchemaData{};
+    });
+
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/topic", "demo.Steady", SchemaType::kProtobuf,
+                                        ActionType::kPublish, Bytes::from_string("p3"), 3'000)),
+               3'000);
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/rpc", "demo.Req|demo.Resp", SchemaType::kProtobuf,
+                                        ActionType::kClientRequest, Bytes::from_string("req"), 4'000)),
+               4'000);
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/rpc", "demo.Req|demo.Resp", SchemaType::kProtobuf,
+                                        ActionType::kClientResponse, Bytes::from_string("resp"), 5'000)),
+               5'000);
+
+    const auto late_a_schema = writer_schema_data("demo.LateA", SchemaType::kProtobuf, "late a schema");
+    REQUIRE(writer->push_schema(late_a_schema));
+
+    REQUIRE_EQ(writer->push(write_frame("dds://steady/late_a", "demo.LateA", SchemaType::kUnknown, ActionType::kPublish,
+                                        Bytes::from_string("a2"), 6'000)),
+               6'000);
+
+    writer->close();
+    CHECK_FALSE(writer->fail());
+    writer.reset();
+
+    auto reader = BagReader::create(bag.path.string(), false);
+    REQUIRE(reader != nullptr);
+    const auto schemas = reader->detect_schema();
+    REQUIRE_EQ(schemas.size(), 4U);
+
+    bool saw_steady = false;
+    bool saw_req = false;
+    bool saw_resp = false;
+    bool saw_late_a = false;
+
+    for (const auto& item : schemas) {
+      saw_steady = saw_steady || (item.name == "demo.Steady" && item.data == steady_schema.data);
+      saw_req = saw_req || (item.name == "demo.Req" && item.data == req_schema.data);
+      saw_resp = saw_resp || (item.name == "demo.Resp" && item.data == resp_schema.data);
+      saw_late_a = saw_late_a || (item.name == "demo.LateA" && item.data == late_a_schema.data);
+    }
+
+    CHECK(saw_steady);
+    CHECK(saw_req);
+    CHECK(saw_resp);
+    CHECK(saw_late_a);
+
+    bool verified_late_a_meta = false;
+
+    for (const auto& meta : reader->get_info().url_metas) {
+      if (meta.url == "dds://steady/late_a") {
+        CHECK_EQ(meta.schema_type, SchemaType::kProtobuf);
+        CHECK_EQ(meta.count, 2U);
+        verified_late_a_meta = true;
+      }
+    }
+
+    CHECK(verified_late_a_meta);
+  }
+#endif
 }
 
 // NOLINTEND
