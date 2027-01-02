@@ -299,8 +299,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @brief Underlying timer implementation backing @c add_timer() and @c post_delayed().
    */
   enum class TimerBackend : uint8_t {
-    kEvent = 0,  ///< Event-loop @c vlink::Timer running natively on the loop thread.
-    kWheel = 1,  ///< O(1) hashed @c vlink::WheelTimer dispatching callbacks onto the scheduler loop.
+    kEvent = 0,  ///< Event-loop @c vlink::Timer (non-strict; coalesces missed ticks on sim jumps).
+    kWheel = 1,  ///< O(1) hashed @c vlink::WheelTimer (catches up missed ticks on sim jumps).
   };
 
   /**
@@ -337,7 +337,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
     int os_priority{0};                                          ///< OS priority (0 selects the FIFO/RR minimum).
     std::vector<uint32_t> cpus;                                  ///< Allowed CPU IDs. Empty inherits OS affinity.
     bool pin_workers{false};                                     ///< Pin multi worker i to cpus[i].
-    uint32_t tick_ms{0U};                                        ///< Auto-tick period in ms for deterministic.
+    uint32_t tick_ms{0U};                                        ///< Auto-tick period in ms (non-strict; 0 = manual).
     uint32_t wheel_slots{64U};                                   ///< Timing wheel bucket count (lazy init).
     uint32_t wheel_tick_ms{10U};                                 ///< Timing wheel resolution in ms.
   };

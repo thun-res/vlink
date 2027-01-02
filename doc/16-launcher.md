@@ -622,7 +622,7 @@ max_queue = 16
 
 `single` 通过单个 `MessageLoop` 串行执行任务，`multi` 通过 `MultiLoop` 并行执行独立任务。含协程的任务图按拓扑顺序逐个执行。`deterministic` 将本轮任务组织为有向无环图（DAG），按依赖关系推进。`step()` 成功表示调度完成，节点的业务异常仍需检查 `TaskStats::failures` 或输出帧号。在同一共享调度器的 DAG 帧内，`depends_on` 和 `after` 约束 `on_tick()` 的先后关系，独立的 `period_ms` 定时回调不受此约束。跨调度器的依赖仍约束启动顺序，帧间同步与异步消息到达时序由应用协调。
 
-确定性调度以 `tick_ms` 指定帧周期，模块不得再指定正的 `period_ms`。`tick_ms = 0` 时由应用调用 `step()` 或 `co_step()` 手动推进，托管进程的确定性调度器要求 `tick_ms > 0`。
+确定性调度以 `tick_ms` 指定帧周期，模块不得再指定正的 `period_ms`。`tick_ms = 0` 时由应用调用 `step()` 或 `co_step()` 手动推进，托管进程的确定性调度器要求 `tick_ms > 0`。自动 `tick_ms` 使用默认非严格 `Timer`：在仿真时钟下大步长快进只触发一轮而不逐周期补跑 DAG；需要严格逐帧复现时在同进程中设 `tick_ms = 0` 并手动推进。
 
 例如将 §16.2.3 的 `pair.toml` 改为自动帧调度，在第一个 `[[module]]` 前加入以下配置，并删除 `sensor` 的 `period_ms`。两个插件共享调度器，每 100 ms 推进一帧。
 
@@ -775,7 +775,7 @@ bool on_start(vlink::LauncherContext& ctx) override {
 
 每个 `MessageLoop` 默认最多同时注册 256 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。
 
-`add_timer()` 和 `post_delayed()` 可选 `TimerBackend::kWheel`。时间轮按 `wheel_tick_ms` 推进，到期后将回调投递给调度器。协程的 `delay_ms()` 独立等待截止时间。需要周期唤醒常驻协程时，可在时间轮回调里调用 `notify()`，由协程用 `self.wait()` 等待，未消费的通知会合并。
+`add_timer()` 和 `post_delayed()` 默认使用 `TimerBackend::kEvent`（非严格 `Timer`，仿真时钟大步长快进会合并跳过漏掉的周期），也可选 `TimerBackend::kWheel`。时间轮按 `wheel_tick_ms` 推进并在仿真快进时按周期补发，到期后将回调投递给调度器（受循环队列容量与策略约束）。协程的 `delay_ms()` 独立等待截止时间。需要周期唤醒常驻协程时，可在时间轮回调里调用 `notify()`，由协程用 `self.wait()` 等待，未消费的通知会合并。
 
 通过 `ctx` 创建的定时器随模块停机一并取消。`ctx.cancel_timer(id)` 只能取消当前上下文创建的定时器。切换到 `multi` 后，不同任务可能并发读写模块成员，需为共享状态提供同步。
 

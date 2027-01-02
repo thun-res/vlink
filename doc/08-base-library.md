@@ -1271,7 +1271,7 @@ sync.flush()
 
 `vlink::Clock` 提供进程级逻辑时间。`MessageLoop` 默认使用 `steady_clock`，`set_sim_lock(true)` 让该循环的定时器、`Schedule` 超时与协程延时跟随逻辑时间。`get_max_elapsed_time()` 的队列超时检查仍用物理时间。实际时间源发生变化时，活跃定时器和 `exec_task()` 的投递延时重新计时。系统模式下单独切换 `sim_lock` 保留定时进度。已派发任务的超时判断和已挂起协程的延时沿用原时间源。Python 使用相同的方法名。
 
-`LauncherScheduler` 的业务循环和 `TriggerRecorder` 显式开启仿真计时。日志、发现、重连、落盘和界面刷新沿用物理时间。`WheelTimer` 独立跟随逻辑时钟。仿真快进按批补发，积压超过十个漏掉的周期且超过最大定时范围（`UINT32_MAX` 毫秒）时重新计时。跨时钟纪元的 `Schedule` 不比较前后时间戳。录制时间戳与回放节拍见[录制与回放](09-recording.md)。
+`LauncherScheduler` 的业务循环和 `TriggerRecorder` 显式开启仿真计时。日志、发现、重连、落盘和界面刷新沿用物理时间。`LauncherScheduler` 内的 `kEvent` 周期定时器（含 `deterministic` 的自动 `tick_ms` 与 `period_ms` 回调）默认非严格，大步长仿真快进会合并跳过中间周期，仅触发一轮；需要严格逐帧复现时在同进程确定性调度器中设 `tick_ms = 0` 并手动配对 `advance_ns()` 与 `step()`/`co_step()`。`WheelTimer` 独立跟随逻辑时钟，仿真快进按批补发（默认单批最多 256 槽），积压超过十个漏掉的周期且超过最大定时范围（`UINT32_MAX` 毫秒）时重新计时。跨时钟纪元的 `Schedule` 不比较前后时间戳。录制时间戳与回放节拍见[录制与回放](09-recording.md)。
 
 ### 8.18.1 模式与环境变量注入
 
