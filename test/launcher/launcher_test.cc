@@ -1310,6 +1310,11 @@ TEST_SUITE("launcher") {
     REQUIRE(result.at("components").size() == 1U);
     CHECK(result.at("components").at(0).at("unit") == "camera");
     CHECK(result.at("components").at(0).at("dropped") == 3U);
+
+    const auto perf = nlohmann::json::parse(
+        run_launcher_cli({"status", name, "--perf", "--json", "--status-url", url, "--no-security"}));
+    CHECK(perf.at("schedulers").size() == 2U);
+    CHECK_FALSE(perf.contains("components"));
   }
 
 #ifdef VLINK_TEST_LAUNCHER_MODULE
@@ -1344,7 +1349,7 @@ module = [
 
     LauncherClient client(name, tr);
     LauncherClient::QueryOptions options;
-    options.include_hosts = true;
+    options.perf = true;
     Launcher::StatusSnapshot snapshot;
     std::vector<Launcher::ComponentDiag> components;
     REQUIRE(common_test::wait_until(
@@ -1362,13 +1367,10 @@ module = [
     CHECK(hosted.pid > 0);
     CHECK(hosted.pid != snapshot.info.pid);
 
-    const auto perf = nlohmann::json::parse(run_launcher_cli({"status", name, "--perf", "--json", "--no-security"}));
-    CHECK_FALSE(perf.contains("components"));
-
     Launcher::ControlResult result;
     REQUIRE(client.control(Launcher::ControlOp::kStopUnit, "sensor", result));
     REQUIRE(client.control(Launcher::ControlOp::kStopUnit, "consumer", result));
-    options.include_hosts = false;
+    options.perf = false;
     options.include_dag = true;
     REQUIRE(client.query(snapshot, components, options));
     CHECK(components.empty());
