@@ -26,6 +26,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -366,6 +367,65 @@ static void install_pending_handlers() noexcept {
                                               std::memory_order_release);
     }
   }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__MINGW32__) && !defined(__clang__) && defined(__MINGW_PRINTF_FORMAT)
+#define VLINK_LOGGER_CC_PRINTF_FMT(fmt_idx, arg_idx) __attribute__((format(__MINGW_PRINTF_FORMAT, fmt_idx, arg_idx)))
+#else
+#define VLINK_LOGGER_CC_PRINTF_FMT(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
+#endif
+#else
+#define VLINK_LOGGER_CC_PRINTF_FMT(fmt_idx, arg_idx)
+#endif
+
+VLINK_LOGGER_CC_PRINTF_FMT(2, 0)
+static int format_c_buffer(char* buffer, const char* format, std::va_list args) noexcept {
+  int written = std::vsnprintf(buffer, Logger::kLocalBufferSize, format, args);
+
+  if VUNLIKELY (written < 0) {
+    return 0;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  if VUNLIKELY (written >= Logger::kLocalBufferSize) {
+    return Logger::kLocalBufferSize - 1;
+  }
+
+  return written;
+}
+
+#undef VLINK_LOGGER_CC_PRINTF_FMT
+
+static void append_detail_prefix(FastStream& stream, const char* file, size_t file_len, int line) noexcept {
+  char line_buffer[16];
+  auto [ptr, ec] = std::to_chars(line_buffer, line_buffer + sizeof(line_buffer), line);
+  const size_t line_len = (ec == std::errc()) ? static_cast<size_t>(ptr - line_buffer) : 0U;
+
+  stream.write_raw("{", 1U);
+
+  if VLIKELY (file_len > 0U) {
+    stream.write_raw(file, file_len);
+  }
+
+  stream.write_raw(":", 1U);
+  stream.write_raw(line_buffer, line_len);
+  stream.write_raw("} ", 2U);
+}
+
+static std::string_view format_stream_text_to(FastStream& stream, const char* text, size_t text_len) noexcept {
+  if VLIKELY (text) {
+    stream.push(std::string_view(text, text_len));
+  }
+
+  return stream.take_view();
+}
+
+static std::string_view format_detail_buffer_to(FastStream& stream, const char* msg, int len) noexcept {
+  if VLIKELY (len > 0) {
+    stream.write_raw(msg, static_cast<size_t>(len));
+  }
+
+  return stream.take_view();
 }
 
 // LoggerPluginInitState
@@ -844,7 +904,75 @@ void Logger::write(Level level, std::string_view log) noexcept {
   }
 }
 
-FastStream& Logger::get_local_stream() noexcept {
+void Logger::finalize_log(Level level, std::string_view log_view) {
+  if VUNLIKELY (level == kFatal) {
+    finalize_fatal(log_view);
+  }
+
+  write(level, log_view);
+}
+
+void Logger::finalize_fatal(std::string_view log_view) {
+  write(kFatal, log_view);
+  flush();
+  throw Exception::RuntimeError(std::string(log_view));
+}
+
+void Logger::log_stream_text(Level level, const char* file, size_t file_len, int line, const char* text,
+                             size_t text_len) noexcept {
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  write(level, format_stream_text_to(*guard.ptr, text, text_len));
+}
+
+void Logger::log_stream_text_fatal(const char* file, size_t file_len, int line, const char* text, size_t text_len) {
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  finalize_fatal(format_stream_text_to(*guard.ptr, text, text_len));
+}
+
+void Logger::log_formatted_buffer(Level level, const char* file, size_t file_len, int line, const char* msg, int len) {
+  if (!file) {
+    finalize_log(level, len > 0 ? std::string_view(msg, static_cast<size_t>(len)) : std::string_view(""));
+    return;
+  }
+
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  finalize_log(level, format_detail_buffer_to(*guard.ptr, msg, len));
+}
+
+// NOLINTNEXTLINE(modernize-avoid-variadic-functions)
+void Logger::log_c_args(Level level, const char* file, size_t file_len, int line, const char* format, ...) noexcept {
+  char local_buffer[kLocalBufferSize];
+  std::va_list args;
+  va_start(args, format);
+  const int written = format_c_buffer(local_buffer, format, args);
+  va_end(args);
+
+  if (!file) {
+    write(level, written > 0 ? std::string_view(local_buffer, static_cast<size_t>(written)) : std::string_view(""));
+    return;
+  }
+
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  write(level, format_detail_buffer_to(*guard.ptr, local_buffer, written));
+}
+
+// NOLINTNEXTLINE(modernize-avoid-variadic-functions)
+void Logger::log_c_args_fatal(const char* file, size_t file_len, int line, const char* format, ...) {
+  char local_buffer[kLocalBufferSize];
+  std::va_list args;
+  va_start(args, format);
+  const int written = format_c_buffer(local_buffer, format, args);
+  va_end(args);
+
+  if (!file) {
+    finalize_fatal(written > 0 ? std::string_view(local_buffer, static_cast<size_t>(written)) : std::string_view(""));
+  }
+
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  finalize_fatal(format_detail_buffer_to(*guard.ptr, local_buffer, written));
+}
+
+FastStream* Logger::acquire_stream(const char* file, size_t file_len, int line) noexcept {
   static auto& global_instance = LoggerGlobal::get();
   FastStream* selected;
 
@@ -888,11 +1016,16 @@ FastStream& Logger::get_local_stream() noexcept {
     stream.fill(' ');
   }
 
-  return stream;
+  if (file) {
+    append_detail_prefix(stream, file, file_len, line);
+  }
+
+  return selected;
 }
 
 void Logger::release_local_stream(FastStream* stream) noexcept {
   if VUNLIKELY (logger_stream_retired) {
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
     delete stream;
   } else {
     --get_logger_stream_state().depth;

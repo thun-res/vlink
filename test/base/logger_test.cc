@@ -311,6 +311,26 @@ std::ostream& operator<<(std::ostream& stream, const NestedLogValue&) {
   return stream << "value";
 }
 
+struct MutableStreamItem final {
+  int value{0};
+};
+
+std::ostream& operator<<(std::ostream& stream, MutableStreamItem& item) { return stream << "mut=" << item.value; }
+
+struct ArrayStreamItem final {
+  int value{0};
+};
+
+std::ostream& operator<<(std::ostream& stream, const ArrayStreamItem (&items)[2]) {
+  return stream << "[" << items[0].value << "," << items[1].value << "]";
+}
+
+struct FormatAsItem final {
+  int value{0};
+};
+
+int format_as(const FormatAsItem& item) { return item.value * 10; }
+
 }  // namespace
 
 TEST_SUITE("base-Logger") {
@@ -820,6 +840,119 @@ TEST_SUITE("base-Logger") {
 
     Logger::set_stream_width(0);
     Logger::register_console_handler(nullptr);
+  }
+
+  TEST_CASE("stream edge cases respect width, nullptr, embedded NUL, and detail prefix") {
+    Logger::init("test");
+    Logger::set_console_level(Logger::kTrace);
+    Logger::set_file_level(Logger::kOff);
+    Logger::set_stream_flag(std::ios_base::dec | std::ios_base::skipws);
+    Logger::set_stream_width(0);
+
+    std::string received;
+    Logger::register_console_handler([&received](Logger::Level, std::string_view log) { received.assign(log); });
+
+    Logger::set_stream_width(5);
+    Logger::print<Logger::kInfo>();
+    CHECK_EQ(received, "");
+
+    Logger::print<Logger::kInfo>(static_cast<const char*>(nullptr));
+    CHECK_EQ(received, "");
+
+    Logger::print<Logger::kInfo>("ab");
+    CHECK_EQ(received, "   ab");
+
+    Logger::print_stream_style<Logger::kWarn>(Logger::DetailInfo{"a.cc", 26}, "ab");
+    CHECK_EQ(received, "{a.cc:26}    ab");
+
+    Logger::set_stream_width(0);
+    Logger::set_stream_flag(std::ios_base::hex);
+    Logger::print_stream_style<Logger::kWarn>(Logger::DetailInfo{"a.cc", 26}, 26);
+    CHECK_EQ(received, "{a.cc:26} 1a");
+    Logger::set_stream_flag(std::ios_base::dec | std::ios_base::skipws);
+
+    const char* null_cstr = nullptr;
+    VLOG_I(null_cstr);
+    CHECK_EQ(received, "");
+
+    const char embedded_arr[] = {'a', '\0', 'b'};
+    VLOG_I(embedded_arr);
+    CHECK_EQ(received, "a");
+
+    const std::string embedded_str("a\0b", 3U);
+    VLOG_I(embedded_str);
+    CHECK_EQ(received.size(), 3U);
+    CHECK_EQ(received[0], 'a');
+    CHECK_EQ(received[1], '\0');
+    CHECK_EQ(received[2], 'b');
+
+    Logger::print_stream_style<Logger::kWarn>(Logger::DetailInfo{std::string_view{}, 11}, "empty-file");
+    CHECK_EQ(received, "{:11} empty-file");
+
+    const std::string long_file(140U, 'f');
+    Logger::print_stream_style<Logger::kWarn>(Logger::DetailInfo{long_file, 22}, "long-file");
+    CHECK_EQ(received, "{" + long_file + ":22} long-file");
+
+    Logger::register_console_handler(nullptr);
+  }
+
+  TEST_CASE("log argument normalization preserves custom stream, array, and format_as types") {
+    Logger::init("test");
+    Logger::set_console_level(Logger::kTrace);
+    Logger::set_file_level(Logger::kOff);
+
+    std::string received;
+    Logger::register_console_handler([&received](Logger::Level, std::string_view log) { received.assign(log); });
+
+    VLOG_I(MutableStreamItem{9});
+    CHECK_EQ(received, "mut=9");
+
+    const ArrayStreamItem arr_items[2]{{3}, {4}};
+    VLOG_I(arr_items);
+    CHECK_EQ(received, "[3,4]");
+
+    FormatAsItem fmt_lval{2};
+    const FormatAsItem fmt_clval{3};
+    MLOG_I("{} {} {} {} {}", fmt_lval, fmt_clval, FormatAsItem{4}, nullptr, "ok");
+    CHECK_EQ(received, "20 30 40 0x0 ok");
+
+    Logger::register_console_handler(nullptr);
+  }
+
+  TEST_CASE("single-string logging snapshots source buffers across callbacks and fatal throws") {
+    Logger::init("test");
+    Logger::set_console_level(Logger::kInfo);
+    Logger::set_file_level(Logger::kInfo);
+
+    std::string mutable_msg = "original-message";
+    std::string file_received;
+    Logger::register_console_handler(
+        [&mutable_msg](Logger::Level, std::string_view) { mutable_msg.assign(256U, 'X'); });
+    Logger::register_file_handler([&file_received](Logger::Level, std::string_view log) { file_received.assign(log); });
+
+    VLOG_I(mutable_msg);
+    CHECK_EQ(file_received, "original-message");
+
+    Logger::register_console_handler(nullptr);
+    Logger::set_console_level(Logger::kOff);
+    mutable_msg = "fatal-snapshot";
+    Logger::register_file_handler([&mutable_msg](Logger::Level, std::string_view) { mutable_msg.assign(256U, 'Y'); });
+
+    try {
+      VLOG_F(mutable_msg);
+      FAIL("expected fatal log to throw");
+    } catch (const Exception::RuntimeError& err) {
+      CHECK(std::string_view(err.what()).find("fatal-snapshot") != std::string_view::npos);
+    }
+
+    CHECK_THROWS_AS(Logger::print<Logger::kFatal>(), Exception::RuntimeError);
+    CHECK_THROWS_AS(VLOG_F("fatal single"), Exception::RuntimeError);
+    CHECK_THROWS_AS(VLOG_F("fatal multi ", 123), Exception::RuntimeError);
+    CHECK_THROWS_AS(CLOG_F("fatal plain"), Exception::RuntimeError);
+
+    Logger::register_file_handler(nullptr);
+    Logger::set_file_level(Logger::kOff);
+    Logger::set_console_level(Logger::kTrace);
   }
 
   TEST_CASE("periodic log macros throttle before evaluating arguments") {

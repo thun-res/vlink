@@ -106,6 +106,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iomanip>
@@ -121,8 +122,33 @@
 #include "./format.h"
 #include "./functional.h"
 #include "./macros.h"
+#include "./traits.h"
 
 namespace vlink {
+
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__)
+#define VLINK_LOGGER_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define VLINK_LOGGER_ALWAYS_INLINE inline
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define VLINK_LOGGER_NOINLINE __attribute__((noinline))
+#define VLINK_LOGGER_UNREACHABLE() __builtin_unreachable()
+#if defined(__MINGW32__) && !defined(__clang__) && defined(__MINGW_PRINTF_FORMAT)
+#define VLINK_LOGGER_PRINTF_FMT(fmt_idx, arg_idx) __attribute__((format(__MINGW_PRINTF_FORMAT, fmt_idx, arg_idx)))
+#else
+#define VLINK_LOGGER_PRINTF_FMT(fmt_idx, arg_idx) __attribute__((format(printf, fmt_idx, arg_idx)))
+#endif
+#elif defined(_MSC_VER)
+#define VLINK_LOGGER_NOINLINE __declspec(noinline)
+#define VLINK_LOGGER_UNREACHABLE() __assume(0)
+#define VLINK_LOGGER_PRINTF_FMT(fmt_idx, arg_idx)
+#else
+#define VLINK_LOGGER_NOINLINE
+#define VLINK_LOGGER_UNREACHABLE() static_cast<void>(0)
+#define VLINK_LOGGER_PRINTF_FMT(fmt_idx, arg_idx)
+#endif
 
 /**
  * @class Logger
@@ -493,8 +519,23 @@ class VLINK_EXPORT Logger final {
   static void print(ArgsT&&... args);
 
  private:
+  template <typename T, bool AsConstRefT = false>
+  struct LogArgTrait final {
+    using Bare = Traits::RemoveCvref<T>;
+    using Decayed = std::decay_t<T>;
+    using Fallback =
+        std::conditional_t<AsConstRefT, const Bare&,
+                           std::conditional_t<std::is_same_v<Decayed, std::string>, const std::string&, T&&>>;
+    using Type = std::conditional_t<
+        std::is_same_v<Decayed, char*> || std::is_same_v<Decayed, const char*>, const char*,
+        std::conditional_t<std::is_arithmetic_v<Decayed> || std::is_enum_v<Decayed> ||
+                               (!std::is_array_v<Bare> && std::is_pointer_v<Decayed>) ||
+                               std::is_same_v<Decayed, std::nullptr_t> || std::is_same_v<Decayed, std::string_view>,
+                           Decayed, Fallback>>;
+  };
+
   struct StreamGuard final {
-    StreamGuard() noexcept = default;
+    explicit StreamGuard(FastStream* stream = nullptr) noexcept : ptr(stream) {}
 
     StreamGuard(StreamGuard&& other) noexcept : ptr(std::exchange(other.ptr, nullptr)) {}
 
@@ -503,8 +544,6 @@ class VLINK_EXPORT Logger final {
         release_local_stream(ptr);
       }
     }
-
-    void acquire() noexcept { ptr = &get_local_stream(); }
 
     FastStream* ptr{nullptr};
 
@@ -526,20 +565,19 @@ class VLINK_EXPORT Logger final {
   struct WrapperStream final {
     static constexpr bool kIsEnabled = (LevelT >= kMinimumLevel && LevelT < Logger::kOff);
 
-    explicit WrapperStream(Logger::NoDetail) noexcept {
+    VLINK_LOGGER_ALWAYS_INLINE explicit WrapperStream(Logger::NoDetail) noexcept {
       if constexpr (kIsEnabled) {
         if VLIKELY (should_log<LevelT>()) {
-          stream_.acquire();
+          stream_.ptr = acquire_stream(nullptr, 0U, 0);
         }
       }
     }
 
-    explicit WrapperStream(DetailInfo&& detail) noexcept {
+    VLINK_LOGGER_ALWAYS_INLINE explicit WrapperStream([[maybe_unused]] DetailInfo&& detail) noexcept {
       if constexpr (kIsEnabled) {
         if VLIKELY (should_log<LevelT>()) {
-          stream_.acquire();
-
-          push_detail_to_stream(detail, *stream_.ptr);
+          stream_.ptr =
+              acquire_stream(detail.first.data() ? detail.first.data() : "", detail.first.size(), detail.second);
         }
       }
     }
@@ -551,13 +589,17 @@ class VLINK_EXPORT Logger final {
     ~WrapperStream() noexcept(LevelT != Level::kFatal) {
       if constexpr (kIsEnabled) {
         if VLIKELY (stream_.ptr) {
-          finalize_log<LevelT>(stream_.ptr->take_view());
+          if constexpr (LevelT == Level::kFatal) {
+            finalize_fatal(stream_.ptr->take_view());
+          } else {
+            write(LevelT, stream_.ptr->take_view());
+          }
         }
       }
     }
 
     template <typename T>
-    WrapperStream& operator<<(T&& t) noexcept {
+    WrapperStream& operator<<([[maybe_unused]] T&& t) noexcept {
       if constexpr (kIsEnabled) {
         if VLIKELY (stream_.ptr) {
           stream_.ptr->push(std::forward<T>(t));
@@ -592,16 +634,39 @@ class VLINK_EXPORT Logger final {
 
   static void write(Level level, std::string_view log) noexcept;
 
-  template <Level LevelT>
-  static void finalize_log(std::string_view log_view);
+  VLINK_LOGGER_NOINLINE static void finalize_log(Level level, std::string_view log_view);
 
-  template <typename DetailT>
-  static void push_detail_to_stream(DetailT&& detail, FastStream& stream) noexcept;
+  [[noreturn]] VLINK_LOGGER_NOINLINE static void finalize_fatal(std::string_view log_view);
 
-  template <typename DetailT>
-  static std::string_view format_with_detail(DetailT&& detail, const char* msg, int len, StreamGuard& guard) noexcept;
+  VLINK_LOGGER_NOINLINE static void log_stream_text(Level level, const char* file, size_t file_len, int line,
+                                                    const char* text, size_t text_len) noexcept;
 
-  static FastStream& get_local_stream() noexcept;
+  [[noreturn]] VLINK_LOGGER_NOINLINE static void log_stream_text_fatal(const char* file, size_t file_len, int line,
+                                                                       const char* text, size_t text_len);
+
+  template <typename... ArgsT>
+  VLINK_LOGGER_NOINLINE static void log_stream_args(Level level, const char* file, size_t file_len, int line,
+                                                    ArgsT... args);
+
+  template <typename... ArgsT>
+  VLINK_LOGGER_NOINLINE static void log_format_args(Level level, const char* file, size_t file_len, int line,
+                                                    std::string_view format, ArgsT... args);
+
+  VLINK_LOGGER_NOINLINE static void log_formatted_buffer(Level level, const char* file, size_t file_len, int line,
+                                                         const char* msg, int len);
+
+  // NOLINTNEXTLINE(modernize-avoid-variadic-functions)
+  VLINK_LOGGER_NOINLINE VLINK_LOGGER_PRINTF_FMT(5, 6) static void log_c_args(Level level, const char* file,
+                                                                             size_t file_len, int line,
+                                                                             const char* format, ...) noexcept;
+
+  // NOLINTNEXTLINE(modernize-avoid-variadic-functions)
+  [[noreturn]] VLINK_LOGGER_NOINLINE VLINK_LOGGER_PRINTF_FMT(4,
+                                                             5) static void log_c_args_fatal(const char* file,
+                                                                                             size_t file_len, int line,
+                                                                                             const char* format, ...);
+
+  VLINK_LOGGER_NOINLINE static FastStream* acquire_stream(const char* file, size_t file_len, int line) noexcept;
 
   static void release_local_stream(FastStream* stream) noexcept;
 
@@ -636,88 +701,138 @@ inline constexpr std::string_view Logger::extract_filename(std::string_view path
 }
 
 template <Logger::Level LevelT, bool CheckLevelT, typename DetailT, typename... ArgsT>
-inline void Logger::print_stream_style([[maybe_unused]] DetailT&& detail, [[maybe_unused]] ArgsT&&... args) {
-  if constexpr (CheckLevelT) {
-    if VUNLIKELY (!should_log<LevelT>()) {
-      return;
+VLINK_LOGGER_ALWAYS_INLINE void Logger::print_stream_style([[maybe_unused]] DetailT&& detail,
+                                                           [[maybe_unused]] ArgsT&&... args) {
+  if constexpr (LevelT < Logger::kMinimumLevel || LevelT >= Logger::kOff) {
+    return;
+  } else {
+    if constexpr (CheckLevelT) {
+      if VUNLIKELY (!should_log<LevelT>()) {
+        return;
+      }
+    }
+
+    const char* file = nullptr;
+    size_t file_len = 0U;
+    int line = 0;
+
+    if constexpr (std::is_same_v<std::decay_t<DetailT>, DetailInfo>) {
+      file = detail.first.data() ? detail.first.data() : "";
+      file_len = detail.first.size();
+      line = detail.second;
+    }
+
+    if constexpr (sizeof...(ArgsT) == 0) {
+      if constexpr (LevelT == Level::kFatal) {
+        log_stream_text_fatal(file, file_len, line, nullptr, 0U);
+      } else {
+        log_stream_text(LevelT, file, file_len, line, nullptr, 0U);
+      }
+    } else if constexpr (sizeof...(ArgsT) == 1 && ((std::is_same_v<std::decay_t<ArgsT>, char*> ||
+                                                    std::is_same_v<std::decay_t<ArgsT>, const char*> ||
+                                                    std::is_same_v<std::decay_t<ArgsT>, std::string>) &&
+                                                   ...)) {
+      auto&& arg = (args, ...);
+      using BareT = Traits::RemoveCvref<decltype(arg)>;
+      const char* text = nullptr;
+      size_t text_len = 0U;
+
+      if constexpr (std::is_same_v<BareT, std::string>) {
+        text = arg.c_str();
+        text_len = arg.size();
+      } else if constexpr (std::is_array_v<BareT>) {
+        text = arg;
+        text_len = std::char_traits<char>::length(arg);
+      } else {
+        text = arg;
+        text_len = text ? std::char_traits<char>::length(text) : 0U;
+      }
+
+      if constexpr (LevelT == Level::kFatal) {
+        log_stream_text_fatal(file, file_len, line, text, text_len);
+      } else {
+        log_stream_text(LevelT, file, file_len, line, text, text_len);
+      }
+    } else {
+      log_stream_args<typename LogArgTrait<ArgsT>::Type...>(LevelT, file, file_len, line, std::forward<ArgsT>(args)...);
+
+      if constexpr (LevelT == Level::kFatal) {
+        VLINK_LOGGER_UNREACHABLE();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
     }
   }
-
-  StreamGuard guard;
-  guard.acquire();
-  auto& stream = *guard.ptr;
-
-  if constexpr (std::is_same_v<std::decay_t<DetailT>, DetailInfo>) {
-    push_detail_to_stream(detail, stream);
-  }
-
-  (stream.push(args), ...);
-
-  finalize_log<LevelT>(stream.take_view());
 }
 
 template <Logger::Level LevelT, bool CheckLevelT, typename DetailT, typename... ArgsT>
-inline void Logger::print_format_style([[maybe_unused]] DetailT&& detail,
-                                       [[maybe_unused]] format::format_string<ArgsT...> format,
-                                       [[maybe_unused]] ArgsT&&... args) {
-  if constexpr (CheckLevelT) {
-    if VUNLIKELY (!should_log<LevelT>()) {
-      return;
+VLINK_LOGGER_ALWAYS_INLINE void Logger::print_format_style([[maybe_unused]] DetailT&& detail,
+                                                           [[maybe_unused]] format::format_string<ArgsT...> format,
+                                                           [[maybe_unused]] ArgsT&&... args) {
+  if constexpr (LevelT < Logger::kMinimumLevel || LevelT >= Logger::kOff) {
+    return;
+  } else {
+    if constexpr (CheckLevelT) {
+      if VUNLIKELY (!should_log<LevelT>()) {
+        return;
+      }
+    }
+
+    const char* file = nullptr;
+    size_t file_len = 0U;
+    int line = 0;
+
+    if constexpr (std::is_same_v<std::decay_t<DetailT>, DetailInfo>) {
+      file = detail.first.data() ? detail.first.data() : "";
+      file_len = detail.first.size();
+      line = detail.second;
+    }
+
+    log_format_args<typename LogArgTrait<ArgsT, true>::Type...>(LevelT, file, file_len, line, format.get(),
+                                                                std::forward<ArgsT>(args)...);
+
+    if constexpr (LevelT == Level::kFatal) {
+      VLINK_LOGGER_UNREACHABLE();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
-
-  std::string_view log_view;
-
-  StreamGuard guard;
-  char local_buffer[kLocalBufferSize];
-  auto result = format::format_to_n(local_buffer, kLocalBufferSize - 1, format, std::forward<ArgsT>(args)...);
-  auto written = static_cast<int>(result.out - local_buffer);
-
-  local_buffer[written] = '\0';
-
-  log_view = format_with_detail(detail, local_buffer, written, guard);
-
-  finalize_log<LevelT>(log_view);
 }
 
 template <Logger::Level LevelT, bool CheckLevelT, typename DetailT, typename FormatT, typename... ArgsT>
-inline void Logger::print_c_style([[maybe_unused]] DetailT&& detail, [[maybe_unused]] FormatT&& format,
-                                  [[maybe_unused]] ArgsT&&... args) {
-  if constexpr (CheckLevelT) {
-    if VUNLIKELY (!should_log<LevelT>()) {
-      return;
-    }
-  }
-
-  StreamGuard guard;
-
-  if constexpr (sizeof...(ArgsT) == 0) {
-    guard.acquire();
-    auto& stream = *guard.ptr;
-
-    if constexpr (std::is_same_v<std::decay_t<DetailT>, DetailInfo>) {
-      push_detail_to_stream(detail, stream);
-    }
-
-    stream.push(format);
-    finalize_log<LevelT>(stream.take_view());
+VLINK_LOGGER_ALWAYS_INLINE void Logger::print_c_style([[maybe_unused]] DetailT&& detail,
+                                                      [[maybe_unused]] FormatT&& format,
+                                                      [[maybe_unused]] ArgsT&&... args) {
+  if constexpr (LevelT < Logger::kMinimumLevel || LevelT >= Logger::kOff) {
+    return;
   } else {
-    char local_buffer[kLocalBufferSize];
-    auto written = std::snprintf(local_buffer, kLocalBufferSize, format, args...);
-
-    if VUNLIKELY (written < 0) {
-      written = 0;
-    } else if VUNLIKELY (written >= kLocalBufferSize) {
-      written = kLocalBufferSize - 1;
+    if constexpr (CheckLevelT) {
+      if VUNLIKELY (!should_log<LevelT>()) {
+        return;
+      }
     }
 
-    finalize_log<LevelT>(format_with_detail(detail, local_buffer, written, guard));
+    if constexpr (sizeof...(ArgsT) == 0) {
+      print_stream_style<LevelT, false>(std::forward<DetailT>(detail), std::forward<FormatT>(format));
+    } else {
+      const char* file = nullptr;
+      size_t file_len = 0U;
+      int line = 0;
+
+      if constexpr (std::is_same_v<std::decay_t<DetailT>, DetailInfo>) {
+        file = detail.first.data() ? detail.first.data() : "";
+        file_len = detail.first.size();
+        line = detail.second;
+      }
+
+      if constexpr (LevelT == Level::kFatal) {
+        log_c_args_fatal(file, file_len, line, format, args...);
+      } else {
+        log_c_args(LevelT, file, file_len, line, format, args...);
+      }
+    }
   }
 }
 
 template <Logger::Level LevelT, typename... ArgsT>
 inline void Logger::print([[maybe_unused]] ArgsT&&... args) {
-  print_stream_style<LevelT>(NoDetail{}, args...);
+  print_stream_style<LevelT>(NoDetail{}, std::forward<ArgsT>(args)...);
 }
 
 template <Logger::Level LevelT>
@@ -731,48 +846,30 @@ inline bool Logger::should_log() noexcept {
   }
 }
 
-template <Logger::Level LevelT>
-inline void Logger::finalize_log(std::string_view log_view) {
-  Logger::write(LevelT, log_view);
-
-  if constexpr (LevelT == Logger::kFatal) {
-    Logger::flush();
-    throw Exception::RuntimeError(std::string(log_view));
-  }
+template <typename... ArgsT>
+void Logger::log_stream_args(Level level, const char* file, size_t file_len, int line, ArgsT... args) {
+  StreamGuard guard(acquire_stream(file, file_len, line));
+  (guard.ptr->push(args), ...);
+  finalize_log(level, guard.ptr->take_view());
 }
 
-template <typename DetailT>
-inline void Logger::push_detail_to_stream(DetailT&& detail, FastStream& stream) noexcept {
-  auto& [file, line] = detail;
-  stream.push("{");
-  stream.push(file);
-  stream.push(":");
-  stream.push(line);
-  stream.push("} ");
+template <typename... ArgsT>
+void Logger::log_format_args(Level level, const char* file, size_t file_len, int line, std::string_view format,
+                             ArgsT... args) {
+  char local_buffer[kLocalBufferSize];
+  auto result = format::format_to_n(local_buffer, kLocalBufferSize - 1,
+                                    format::format_string<Traits::RemoveCvref<ArgsT>...>(format), args...);
+  auto written = static_cast<int>(result.out - local_buffer);
+
+  local_buffer[written] = '\0';
+
+  log_formatted_buffer(level, file, file_len, line, local_buffer, written);
 }
 
-template <typename DetailT>
-inline std::string_view Logger::format_with_detail(DetailT&& detail, const char* msg, int len,
-                                                   StreamGuard& guard) noexcept {
-  if constexpr (std::is_same_v<std::decay_t<DetailT>, Logger::DetailInfo>) {
-    guard.acquire();
-    auto& stream = *guard.ptr;
-
-    push_detail_to_stream(detail, stream);
-
-    if VLIKELY (len > 0) {
-      stream.write_raw(msg, static_cast<size_t>(len));
-    }
-
-    return stream.take_view();
-  } else {
-    if VLIKELY (len > 0) {
-      return std::string_view(msg, static_cast<size_t>(len));
-    }
-
-    return {};
-  }
-}
+#undef VLINK_LOGGER_ALWAYS_INLINE
+#undef VLINK_LOGGER_NOINLINE
+#undef VLINK_LOGGER_UNREACHABLE
+#undef VLINK_LOGGER_PRINTF_FMT
 
 }  // namespace vlink
 
@@ -782,13 +879,14 @@ using VLinkLogger = vlink::Logger;
 /// Macro Definitions
 ////////////////////////////////////////////////////////////////
 
-#define VLINK_LOG_GET_DETAIL(level)                                                      \
-  ([]() -> auto {                                                                        \
-    if constexpr ((level) >= VLinkLogger::kDetailLevel) {                                \
-      return VLinkLogger::DetailInfo{VLinkLogger::extract_filename(__FILE__), __LINE__}; \
-    } else {                                                                             \
-      return VLinkLogger::NoDetail{};                                                    \
-    }                                                                                    \
+#define VLINK_LOG_GET_DETAIL(level)                                           \
+  ([]() noexcept {                                                            \
+    if constexpr ((level) >= VLinkLogger::kDetailLevel) {                     \
+      constexpr auto kVlinkLogFile = VLinkLogger::extract_filename(__FILE__); \
+      return VLinkLogger::DetailInfo{kVlinkLogFile, __LINE__};                \
+    } else {                                                                  \
+      return VLinkLogger::NoDetail{};                                         \
+    }                                                                         \
   })()
 
 #define VLINK_LOG_HEX(offset) std::hex, std::uppercase, std::setw(offset), std::setfill('0')
@@ -807,8 +905,9 @@ using VLinkLogger = vlink::Logger;
 
 #define VLINK_LOG_IF_F VLinkLogger::is_writable(VLinkLogger::kFatal)
 
-#define VLINK_LOG_IS_WRITABLE(level) \
-  ((level) >= VLinkLogger::kMinimumLevel && (level) < VLinkLogger::kOff && VLinkLogger::is_writable(level))
+#define VLINK_LOG_IS_WRITABLE(level)                                                        \
+  static_cast<bool>((level) >= VLinkLogger::kMinimumLevel && (level) < VLinkLogger::kOff && \
+                    ((level) == VLinkLogger::kFatal || VLinkLogger::is_writable(level)))
 
 #define VLINK_LOG_CALL(level, function, ...)                                                                    \
   (VLINK_LOG_IS_WRITABLE(level) ? VLinkLogger::function<level, false>(VLINK_LOG_GET_DETAIL(level), __VA_ARGS__) \
@@ -872,7 +971,7 @@ using VLinkLogger = vlink::Logger;
                       static std::atomic<uint64_t> vlink_last_log_time_ns{0};                                         \
                       return VLinkLogger::try_acquire_periodic_log(level, vlink_interval_ms, vlink_last_log_time_ns); \
                     }(static_cast<int64_t>(interval_ms))) {                                                           \
-        VLinkLogger::print_stream_style<level>(VLINK_LOG_GET_DETAIL(level), __VA_ARGS__);                             \
+        VLinkLogger::print_stream_style<level, false>(VLINK_LOG_GET_DETAIL(level), __VA_ARGS__);                      \
       }                                                                                                               \
     }                                                                                                                 \
   } while (false)
