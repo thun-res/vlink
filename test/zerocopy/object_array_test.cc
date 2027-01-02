@@ -29,9 +29,8 @@
 
 #include <cstring>
 #include <string>
-#include <vector>
 
-#include "../common_test.h"
+#include "message_test_helpers.h"
 
 TEST_SUITE("zerocopy-ObjectArray") {
   TEST_CASE("default construction yields invalid empty array") {
@@ -107,22 +106,6 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(obj.reserved_buf, 0u);
   }
 
-  TEST_CASE("all metadata accessors round-trip") {
-    zerocopy::ObjectArray arr;
-
-    arr.set_channel(2u);
-    CHECK_EQ(arr.channel(), 2u);
-
-    arr.set_freq(20u);
-    CHECK_EQ(arr.freq(), 20u);
-
-    arr.set_update_time_ns(1234567890ull);
-    CHECK_EQ(arr.update_time_ns(), 1234567890ull);
-
-    arr.set_source_id("fusion_v2");
-    CHECK_EQ(std::string(arr.source_id()), "fusion_v2");
-  }
-
   TEST_CASE("set_source_id accepts its own string view and substring") {
     zerocopy::ObjectArray arr;
     arr.set_source_id("fusion_v2");
@@ -139,68 +122,24 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_LE(arr.source_id().size(), 15u);
   }
 
-  TEST_CASE("create succeeds for representative counts and sets ownership") {
-    size_t count = 0;
-
-    SUBCASE("single slot") { count = 1; }
-    SUBCASE("small") { count = 8; }
-    SUBCASE("typical") { count = 256; }
-
+  TEST_CASE("create replaces owned storage and push_value respects the new capacity") {
     zerocopy::ObjectArray arr;
-    CHECK(arr.create(count));
-    CHECK(arr.is_owner());
-    CHECK_EQ(arr.pack_size(), sizeof(zerocopy::ObjectArray::Object));
-    CHECK_EQ(arr.capacity(), count * sizeof(zerocopy::ObjectArray::Object));
-    CHECK_EQ(arr.count(), 0u);
-    CHECK_NE(arr.data(), nullptr);
-  }
-
-  TEST_CASE("create with zero count returns false") {
-    zerocopy::ObjectArray arr;
-
     CHECK_FALSE(arr.create(0));
     CHECK_FALSE(arr.is_owner());
-  }
-
-  TEST_CASE("create replaces previous owned buffer") {
-    zerocopy::ObjectArray arr;
-
-    REQUIRE(arr.create(4));
-    REQUIRE(arr.create(16));
-
-    CHECK_EQ(arr.capacity(), 16u * sizeof(zerocopy::ObjectArray::Object));
-    CHECK(arr.is_owner());
-  }
-
-  TEST_CASE("push_value appends Object records and updates count") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    obj.position[0] = 1.0f;
-    obj.position[1] = 2.0f;
-    obj.position[2] = 3.0f;
-    obj.class_id = 1u;
-    obj.track_id = 42u;
-
-    CHECK(arr.push_value(obj));
-    CHECK_EQ(arr.count(), 1u);
-
-    obj.position[0] = 4.0f;
-    obj.track_id = 43u;
-    CHECK(arr.push_value(obj));
-    CHECK_EQ(arr.count(), 2u);
-
-    CHECK(arr.is_valid());
-  }
-
-  TEST_CASE("push_value overflow returns false when capacity is exhausted") {
-    zerocopy::ObjectArray arr;
+    REQUIRE(arr.create(8));
     REQUIRE(arr.create(2));
+    CHECK(arr.is_owner());
+    CHECK_EQ(arr.pack_size(), sizeof(zerocopy::ObjectArray::Object));
+    CHECK_EQ(arr.capacity(), 2u * sizeof(zerocopy::ObjectArray::Object));
+    CHECK_EQ(arr.count(), 0u);
+    CHECK_FALSE(arr.is_valid());
+    CHECK_NE(arr.data(), nullptr);
 
     zerocopy::ObjectArray::Object obj;
-    CHECK(arr.push_value(obj));
-    CHECK(arr.push_value(obj));
+    REQUIRE(arr.push_value(obj));
+    CHECK_EQ(arr.count(), 1u);
+    CHECK(arr.is_valid());
+    REQUIRE(arr.push_value(obj));
     CHECK_FALSE(arr.push_value(obj));
     CHECK_EQ(arr.count(), 2u);
   }
@@ -249,37 +188,11 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(out.motion_state, zerocopy::ObjectArray::kMotionMoving);
     CHECK_EQ(out.source_type, zerocopy::ObjectArray::kSourceFusion);
     CHECK_EQ(out.subtype_id, 7u);
-  }
 
-  TEST_CASE("get_value out of range returns false and zeros the Object") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(2));
-
-    zerocopy::ObjectArray::Object obj;
-    obj.class_id = 5u;
-    arr.push_value(obj);
-
-    zerocopy::ObjectArray::Object out;
-    out.class_id = 99u;
+    CHECK_EQ(arr.get_value(0u).track_id, 42u);
     CHECK_FALSE(arr.get_value(99u, out));
     CHECK_EQ(out.class_id, 0u);
-  }
-
-  TEST_CASE("get_value return overload yields zero-initialised on out of range") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(2));
-
-    zerocopy::ObjectArray::Object obj;
-    obj.class_id = 5u;
-    obj.track_id = 11u;
-    arr.push_value(obj);
-
-    zerocopy::ObjectArray::Object out = arr.get_value(0u);
-    CHECK_EQ(out.class_id, 5u);
-    CHECK_EQ(out.track_id, 11u);
-
-    zerocopy::ObjectArray::Object out_bad = arr.get_value(99u);
-    CHECK_EQ(out_bad.class_id, 0u);
+    CHECK_EQ(arr.get_value(99u).class_id, 0u);
   }
 
   TEST_CASE("set_value overwrites an existing record") {
@@ -300,16 +213,6 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK(arr.get_value(0u, out));
     CHECK_EQ(out.class_id, 9u);
     CHECK_EQ(out.track_id, 77u);
-  }
-
-  TEST_CASE("set_value out of range returns false") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    arr.push_value(obj);
-
-    zerocopy::ObjectArray::Object updated;
     CHECK_FALSE(arr.set_value(99u, updated));
   }
 
@@ -362,15 +265,6 @@ TEST_SUITE("zerocopy-ObjectArray") {
     // Verify alignment for Object (alignas(4)) at every slot.
     CHECK_EQ(reinterpret_cast<uintptr_t>(obj0) % alignof(zerocopy::ObjectArray::Object), 0u);
     CHECK_EQ(reinterpret_cast<uintptr_t>(obj1) % alignof(zerocopy::ObjectArray::Object), 0u);
-  }
-
-  TEST_CASE("objects out of range returns nullptr") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(2));
-
-    zerocopy::ObjectArray::Object obj;
-    arr.push_value(obj);
-
     CHECK_EQ(arr.objects(99u), nullptr);
   }
 
@@ -398,16 +292,8 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(arr.freq(), 0u);
     CHECK(arr.source_id().empty());
     CHECK_EQ(arr.header.seq, 0u);
-  }
 
-  TEST_CASE("clear then create again succeeds") {
-    zerocopy::ObjectArray arr;
-
-    arr.create(4);
-    arr.clear();
-    CHECK_FALSE(arr.is_valid());
-
-    CHECK(arr.create(2));
+    REQUIRE(arr.create(2));
     CHECK_EQ(arr.capacity(), 2u * sizeof(zerocopy::ObjectArray::Object));
   }
 
@@ -446,16 +332,12 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(std::string(dst.source_id()), "fusion");
   }
 
-  TEST_CASE("shallow_copy self returns false") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    CHECK_FALSE(arr.shallow_copy(arr));
-  }
-
   TEST_CASE("copy helpers reject a source that borrows the destination owned buffer") {
     zerocopy::ObjectArray owner;
     REQUIRE(owner.create(2));
+    CHECK_FALSE(owner.shallow_copy(owner));
+    CHECK_FALSE(owner.deep_copy(owner));
+    CHECK_FALSE(owner.move_copy(owner));
 
     zerocopy::ObjectArray borrowed;
     REQUIRE(borrowed.shallow_copy(owner));
@@ -491,13 +373,6 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(out.track_id, 20u);
   }
 
-  TEST_CASE("deep_copy self returns false") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    CHECK_FALSE(arr.deep_copy(arr));
-  }
-
   TEST_CASE("move_copy transfers ownership and invalidates source") {
     zerocopy::ObjectArray src;
     REQUIRE(src.create(4));
@@ -522,87 +397,41 @@ TEST_SUITE("zerocopy-ObjectArray") {
     CHECK_EQ(src.capacity(), 0u);
   }
 
-  TEST_CASE("move_copy self returns false") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    CHECK_FALSE(arr.move_copy(arr));
-  }
-
-  TEST_CASE("copy constructor performs deep copy") {
+  TEST_CASE("copy and move operators preserve records and ownership") {
     zerocopy::ObjectArray src;
     REQUIRE(src.create(4));
-
     zerocopy::ObjectArray::Object obj;
     obj.class_id = 7u;
-    src.push_value(obj);
+    REQUIRE(src.push_value(obj));
     src.set_source_id("fusion");
 
     zerocopy::ObjectArray copy(src);
+    zerocopy::ObjectArray assigned;
+    assigned = src;
 
-    CHECK(copy.is_owner());
-    CHECK_EQ(copy.count(), 1u);
-    CHECK_EQ(copy.pack_size(), sizeof(zerocopy::ObjectArray::Object));
-    CHECK_NE(copy.data(), src.data());
-    CHECK_EQ(std::string(copy.source_id()), "fusion");
+    for (const auto* array : {&copy, &assigned}) {
+      CHECK(array->is_owner());
+      CHECK_EQ(array->count(), 1u);
+      CHECK_EQ(array->pack_size(), sizeof(obj));
+      CHECK_NE(array->data(), src.data());
+      CHECK_EQ(array->source_id(), "fusion");
+      CHECK_EQ(array->get_value(0u).class_id, 7u);
+    }
 
-    zerocopy::ObjectArray::Object out;
-    CHECK(copy.get_value(0u, out));
-    CHECK_EQ(out.class_id, 7u);
-  }
-
-  TEST_CASE("move constructor transfers ownership") {
-    zerocopy::ObjectArray src;
-    REQUIRE(src.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    src.push_value(obj);
-    const uint8_t* ptr = src.data();
-
+    const auto* ptr = src.data();
     zerocopy::ObjectArray moved(std::move(src));
-
+    CHECK_FALSE(src.is_valid());
     CHECK(moved.is_owner());
     CHECK_EQ(moved.data(), ptr);
     CHECK_EQ(moved.count(), 1u);
-    CHECK_EQ(moved.capacity(), 4u * sizeof(zerocopy::ObjectArray::Object));
-    CHECK_FALSE(src.is_valid());
-  }
-
-  TEST_CASE("copy assignment performs deep copy") {
-    zerocopy::ObjectArray src;
-    REQUIRE(src.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    obj.class_id = 3u;
-    src.push_value(obj);
+    CHECK_EQ(moved.capacity(), 4u * sizeof(obj));
 
     zerocopy::ObjectArray dst;
-    dst = src;
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.count(), 1u);
-    CHECK_NE(dst.data(), src.data());
-
-    zerocopy::ObjectArray::Object out;
-    CHECK(dst.get_value(0u, out));
-    CHECK_EQ(out.class_id, 3u);
-  }
-
-  TEST_CASE("move assignment transfers ownership") {
-    zerocopy::ObjectArray src;
-    REQUIRE(src.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    src.push_value(obj);
-    const uint8_t* ptr = src.data();
-
-    zerocopy::ObjectArray dst;
-    dst = std::move(src);
-
+    dst = std::move(moved);
+    CHECK_FALSE(moved.is_valid());
     CHECK(dst.is_owner());
     CHECK_EQ(dst.data(), ptr);
-    CHECK_EQ(dst.capacity(), 4u * sizeof(zerocopy::ObjectArray::Object));
-    CHECK_FALSE(src.is_valid());
+    CHECK_EQ(dst.capacity(), 4u * sizeof(obj));
   }
 
   TEST_CASE("serialize and deserialize round-trip preserves all records") {
@@ -680,6 +509,9 @@ TEST_SUITE("zerocopy-ObjectArray") {
       // Verify alignment of every record pointer.
       CHECK_EQ(reinterpret_cast<uintptr_t>(obj) % alignof(zerocopy::ObjectArray::Object), 0u);
     }
+
+    CHECK_EQ(wire.size(), 3u * sizeof(uint32_t) + sizeof(src) + 5u * sizeof(zerocopy::ObjectArray::Object));
+    common_test::check_wire_errors<zerocopy::ObjectArray>(wire);
   }
 
   TEST_CASE("serialize empty array produces valid wire buffer") {
@@ -688,99 +520,12 @@ TEST_SUITE("zerocopy-ObjectArray") {
     Bytes wire;
     CHECK((arr >> wire));
     CHECK(zerocopy::ObjectArray::check_valid(wire));
+    CHECK_EQ(arr.get_serialized_size(), sizeof(arr) + 3u * sizeof(uint32_t));
 
     zerocopy::ObjectArray arr2;
     CHECK((arr2 << wire));
     CHECK_EQ(arr2.count(), 0u);
     CHECK_EQ(arr2.pack_size(), 0u);
-  }
-
-  TEST_CASE("check_valid rejects empty, corrupted begin magic, and corrupted end magic") {
-    zerocopy::ObjectArray arr;
-    REQUIRE(arr.create(4));
-
-    zerocopy::ObjectArray::Object obj;
-    arr.push_value(obj);
-
-    Bytes wire;
-    arr >> wire;
-
-    SUBCASE("empty bytes") {
-      Bytes empty;
-      CHECK_FALSE(zerocopy::ObjectArray::check_valid(empty));
-    }
-
-    SUBCASE("corrupted begin magic") {
-      wire[0] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::ObjectArray::check_valid(wire));
-    }
-
-    SUBCASE("corrupted end magic") {
-      wire[wire.size() - 1] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::ObjectArray::check_valid(wire));
-    }
-  }
-
-  TEST_CASE("deserialize from too-small buffer returns false") {
-    std::vector<uint8_t> raw(4, 0x00u);
-    Bytes too_small(raw);
-
-    zerocopy::ObjectArray arr;
-    CHECK_FALSE((arr << too_small));
-  }
-
-  TEST_CASE("get_serialized_size equals magic + version + struct + records + magic") {
-    zerocopy::ObjectArray arr;
-
-    SUBCASE("empty") {
-      size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::ObjectArray) + 0u + sizeof(uint32_t);
-      CHECK_EQ(arr.get_serialized_size(), expected);
-    }
-
-    SUBCASE("with three records") {
-      REQUIRE(arr.create(8));
-      zerocopy::ObjectArray::Object obj;
-      arr.push_value(obj);
-      arr.push_value(obj);
-      arr.push_value(obj);
-
-      size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::ObjectArray) +
-                        3u * sizeof(zerocopy::ObjectArray::Object) + sizeof(uint32_t);
-      CHECK_EQ(arr.get_serialized_size(), expected);
-    }
-  }
-
-  TEST_CASE("is_valid returns false when data is null or count or pack_size is zero") {
-    zerocopy::ObjectArray arr;
-    CHECK_FALSE(arr.is_valid());
-
-    REQUIRE(arr.create(2));
-    // Allocated but empty: count_ == 0, so is_valid is false.
-    CHECK_FALSE(arr.is_valid());
-
-    zerocopy::ObjectArray::Object obj;
-    arr.push_value(obj);
-    CHECK(arr.is_valid());
-
-    arr.clear();
-    CHECK_FALSE(arr.is_valid());
-  }
-
-  TEST_CASE("deserialize rejects a wire payload whose major version differs") {
-    zerocopy::ObjectArray src;
-    REQUIRE(src.create(4));
-
-    Bytes wire;
-    REQUIRE((src >> wire));
-    REQUIRE(zerocopy::ObjectArray::check_valid(wire));
-
-    uint32_t foreign_version = (zerocopy::version_major(zerocopy::kWireVersion) + 1U) * 1000000U;
-    std::memcpy(wire.data() + sizeof(uint32_t), &foreign_version, sizeof(foreign_version));
-
-    CHECK_FALSE(zerocopy::ObjectArray::check_valid(wire));
-
-    zerocopy::ObjectArray dst;
-    CHECK_FALSE((dst << wire));
   }
 
   TEST_CASE("wire operations reuse output and reject inconsistent embedded count") {

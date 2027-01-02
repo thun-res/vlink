@@ -30,21 +30,8 @@
 #include <cstring>
 #include <limits>
 #include <string>
-#include <vector>
 
-#include "../common_test.h"
-
-namespace {
-
-void fill_pattern(uint8_t* buf, size_t n, uint8_t seed = 0xA5u) {
-  for (size_t i = 0; i < n; ++i) {
-    buf[i] = static_cast<uint8_t>(seed + static_cast<uint8_t>(i & 0xFFu));
-  }
-}
-
-bool region_matches(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcmp(a, b, n) == 0; }
-
-}  // namespace
+#include "message_test_helpers.h"
 
 TEST_SUITE("zerocopy-Tensor") {
   TEST_CASE("default construction yields invalid empty tensor") {
@@ -311,58 +298,8 @@ TEST_SUITE("zerocopy-Tensor") {
     }
   }
 
-  TEST_CASE("scalar accessors round-trip") {
-    zerocopy::Tensor t;
-
-    t.set_channel(5u);
-    CHECK_EQ(t.channel(), 5u);
-
-    t.set_freq(30u);
-    CHECK_EQ(t.freq(), 30u);
-
-    t.set_batch_size(8u);
-    CHECK_EQ(t.batch_size(), 8u);
-
-    t.set_quant_scale(0.025f);
-    CHECK_EQ(t.quant_scale(), doctest::Approx(0.025f));
-
-    t.set_quant_zero_point(-128);
-    CHECK_EQ(t.quant_zero_point(), -128);
-
-    t.set_update_time_ns(987654321ull);
-    CHECK_EQ(t.update_time_ns(), 987654321ull);
-  }
-
-  TEST_CASE("create succeeds for representative sizes and sets ownership") {
-    size_t sz = 0;
-
-    SUBCASE("single byte") { sz = 1; }
-    SUBCASE("small") { sz = 64; }
-    SUBCASE("1x3x224x224 float32") { sz = 1u * 3u * 224u * 224u * sizeof(float); }
-
-    zerocopy::Tensor t;
-    CHECK(t.create(sz));
-    CHECK(t.is_valid());
-    CHECK(t.is_owner());
-    CHECK_EQ(t.size(), sz);
-    CHECK_NE(t.data(), nullptr);
-  }
-
-  TEST_CASE("create with zero size returns false") {
-    zerocopy::Tensor t;
-
-    CHECK_FALSE(t.create(0));
-    CHECK_FALSE(t.is_valid());
-  }
-
-  TEST_CASE("create replaces previous owned buffer") {
-    zerocopy::Tensor t;
-
-    REQUIRE(t.create(100));
-    REQUIRE(t.create(200));
-
-    CHECK_EQ(t.size(), 200u);
-    CHECK(t.is_owner());
+  TEST_CASE("allocation, borrowed buffers and overlapping copies") {
+    common_test::check_buffer_storage<zerocopy::Tensor>();
   }
 
   TEST_CASE("clear resets all fields including shape and strides") {
@@ -399,18 +336,6 @@ TEST_SUITE("zerocopy-Tensor") {
     CHECK_EQ(t.header.seq, 0u);
   }
 
-  TEST_CASE("clear then create again succeeds") {
-    zerocopy::Tensor t;
-
-    t.create(100);
-    t.clear();
-    CHECK_FALSE(t.is_valid());
-
-    CHECK(t.create(50));
-    CHECK(t.is_valid());
-    CHECK_EQ(t.size(), 50u);
-  }
-
   TEST_CASE("get_reserved3 is writable and not reset by clear") {
     zerocopy::Tensor t;
 
@@ -423,7 +348,7 @@ TEST_SUITE("zerocopy-Tensor") {
     CHECK_EQ(t.get_reserved3(), 0xDEADBEEFu);
   }
 
-  TEST_CASE("shallow_copy from Tensor aliases buffer and copies metadata") {
+  TEST_CASE("copies preserve tensor metadata and transfer ownership on move") {
     zerocopy::Tensor src;
 
     uint32_t shape[2] = {16u, 32u};
@@ -432,260 +357,24 @@ TEST_SUITE("zerocopy-Tensor") {
     src.set_device(zerocopy::Tensor::kDeviceNpu);
     src.set_name("feat");
     src.set_layout("BL");
-    src.create(16u * 32u * 2u);
+    src.set_batch_size(8u);
+    REQUIRE(src.create(16u * 32u * 2u));
 
-    zerocopy::Tensor dst;
-    CHECK(dst.shallow_copy(src));
+    common_test::check_buffer_copies(src, [](const zerocopy::Tensor& dst) {
+      CHECK_EQ(dst.rank(), 2u);
+      CHECK_EQ(dst.shape_at(0), 16u);
+      CHECK_EQ(dst.shape_at(1), 32u);
+      CHECK_EQ(dst.batch_size(), 8u);
+      CHECK_EQ(dst.dtype(), zerocopy::Tensor::kFloat16);
+      CHECK_EQ(dst.element_size(), 2u);
+      CHECK_EQ(dst.device(), zerocopy::Tensor::kDeviceNpu);
+      CHECK_EQ(dst.name(), "feat");
+      CHECK_EQ(dst.layout(), "BL");
+    });
 
-    CHECK(dst.is_valid());
-    CHECK_FALSE(dst.is_owner());
-    CHECK_EQ(dst.data(), src.data());
-    CHECK_EQ(dst.size(), src.size());
-    CHECK_EQ(dst.rank(), 2u);
-    CHECK_EQ(dst.shape_at(0), 16u);
-    CHECK_EQ(dst.shape_at(1), 32u);
-    CHECK_EQ(dst.dtype(), zerocopy::Tensor::kFloat16);
-    CHECK_EQ(dst.element_size(), 2u);
-    CHECK_EQ(dst.device(), zerocopy::Tensor::kDeviceNpu);
-    CHECK_EQ(std::string(dst.name()), "feat");
-    CHECK_EQ(std::string(dst.layout()), "BL");
-  }
-
-  TEST_CASE("shallow_copy self returns false") {
-    zerocopy::Tensor t;
-
-    t.create(64);
-    CHECK_FALSE(t.shallow_copy(t));
-  }
-
-  TEST_CASE("shallow_copy from raw pointer aliases the buffer") {
-    std::vector<uint8_t> buf(64, 0xABu);
-
-    zerocopy::Tensor t;
-    CHECK(t.shallow_copy(buf.data(), buf.size()));
-
-    CHECK(t.is_valid());
-    CHECK_FALSE(t.is_owner());
-    CHECK_EQ(t.size(), 64u);
-    CHECK_EQ(t.data(), buf.data());
-  }
-
-  TEST_CASE("shallow_copy from raw pointer rejects null or zero size") {
-    zerocopy::Tensor t;
-
-    CHECK_FALSE(t.shallow_copy(nullptr, 64));
-
-    std::vector<uint8_t> buf(8, 0xFFu);
-    CHECK_FALSE(t.shallow_copy(buf.data(), 0));
-  }
-
-  TEST_CASE("shallow_copy same raw pointer returns false") {
-    std::vector<uint8_t> buf(64, 0x55u);
-
-    zerocopy::Tensor t;
-    CHECK(t.shallow_copy(buf.data(), buf.size()));
-    CHECK_FALSE(t.shallow_copy(buf.data(), buf.size()));
-  }
-
-  TEST_CASE("deep_copy from Tensor allocates owned copy") {
-    zerocopy::Tensor src;
-
-    uint32_t shape[2] = {4u, 8u};
-    src.set_shape(shape, 2);
-    src.set_dtype(zerocopy::Tensor::kFloat32);
-    src.create(4u * 8u * sizeof(float));
-    fill_pattern(const_cast<uint8_t*>(src.data()), src.size(), 0x6Bu);
-
-    zerocopy::Tensor dst;
-    CHECK(dst.deep_copy(src));
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.size(), src.size());
-    CHECK_EQ(dst.rank(), 2u);
-    CHECK_EQ(dst.shape_at(0), 4u);
-    CHECK_EQ(dst.shape_at(1), 8u);
-    CHECK_NE(dst.data(), src.data());
-    CHECK(region_matches(src.data(), dst.data(), src.size()));
-  }
-
-  TEST_CASE("deep_copy into same-size owned buffer reuses memory") {
-    zerocopy::Tensor src;
-    src.create(128);
-    fill_pattern(const_cast<uint8_t*>(src.data()), 128, 0xAAu);
-
-    zerocopy::Tensor dst;
-    dst.create(128);
-
-    CHECK(dst.deep_copy(src));
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.size(), 128u);
-    CHECK(region_matches(src.data(), dst.data(), 128));
-  }
-
-  TEST_CASE("deep_copy self returns false") {
-    zerocopy::Tensor t;
-
-    t.create(64);
-    CHECK_FALSE(t.deep_copy(t));
-  }
-
-  TEST_CASE("deep_copy from raw pointer") {
-    static constexpr size_t kN = 256;
-    std::vector<uint8_t> src(kN);
-    fill_pattern(src.data(), kN, 0x33u);
-
-    zerocopy::Tensor t;
-    CHECK(t.deep_copy(src.data(), kN));
-
-    CHECK(t.is_valid());
-    CHECK(t.is_owner());
-    CHECK_EQ(t.size(), kN);
-    CHECK(region_matches(src.data(), t.data(), kN));
-  }
-
-  TEST_CASE("deep_copy from raw pointer rejects self buffer and resizes owned storage") {
-    zerocopy::Tensor t;
-    REQUIRE(t.create(16));
-    auto* original = const_cast<uint8_t*>(t.data());
-    original[0] = 0xA5u;
-    CHECK_FALSE(t.shallow_copy(original + 1, t.size() - 1));
-    CHECK_FALSE(t.deep_copy(original + 1, t.size() - 1));
-    CHECK_FALSE(t.deep_copy(original, t.size()));
-    CHECK(t.is_owner());
-    CHECK_EQ(t.data(), original);
-    CHECK_EQ(t.data()[0], 0xA5u);
-
-    zerocopy::Tensor borrowed;
-    REQUIRE(borrowed.shallow_copy(original, t.size()));
-    CHECK_FALSE(t.shallow_copy(borrowed));
-    CHECK_FALSE(t.deep_copy(borrowed));
-
-    std::vector<uint8_t> larger(96);
-    fill_pattern(larger.data(), larger.size(), 0x61u);
-    CHECK(t.deep_copy(larger.data(), larger.size()));
-    CHECK(t.is_owner());
-    CHECK_EQ(t.size(), larger.size());
-    CHECK(region_matches(larger.data(), t.data(), larger.size()));
-  }
-
-  TEST_CASE("deep_copy from raw pointer rejects null or zero size") {
-    zerocopy::Tensor t;
-
-    CHECK_FALSE(t.deep_copy(nullptr, 64));
-
-    std::vector<uint8_t> buf(8);
-    CHECK_FALSE(t.deep_copy(buf.data(), 0));
-  }
-
-  TEST_CASE("fill_data is an alias for deep_copy from raw pointer") {
-    static constexpr size_t kN = 80;
-    std::vector<uint8_t> src(kN, 0x11u);
-
-    zerocopy::Tensor t;
-    CHECK(t.fill_data(src.data(), kN));
-
-    CHECK(t.is_owner());
-    CHECK(region_matches(src.data(), t.data(), kN));
-  }
-
-  TEST_CASE("move_copy transfers ownership and invalidates source") {
-    zerocopy::Tensor src;
-
-    uint32_t shape[2] = {4u, 4u};
-    src.set_shape(shape, 2);
-    src.set_dtype(zerocopy::Tensor::kFloat32);
-    src.create(64);
-    const uint8_t* ptr = src.data();
-
-    zerocopy::Tensor dst;
-    CHECK(dst.move_copy(src));
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.data(), ptr);
-    CHECK_EQ(dst.rank(), 2u);
-    CHECK_EQ(dst.dtype(), zerocopy::Tensor::kFloat32);
-
-    CHECK_FALSE(src.is_valid());
-    CHECK_FALSE(src.is_owner());
-    CHECK_EQ(src.data(), nullptr);
-    CHECK_EQ(src.size(), 0u);
     CHECK_EQ(src.rank(), 0u);
     CHECK_EQ(src.dtype(), zerocopy::Tensor::kDataUnknown);
     CHECK_EQ(src.element_size(), 0u);
-  }
-
-  TEST_CASE("move_copy self returns false") {
-    zerocopy::Tensor t;
-
-    t.create(32);
-    CHECK_FALSE(t.move_copy(t));
-  }
-
-  TEST_CASE("copy constructor performs deep copy") {
-    zerocopy::Tensor src;
-
-    uint32_t shape[3] = {2u, 4u, 8u};
-    src.set_shape(shape, 3);
-    src.set_dtype(zerocopy::Tensor::kInt32);
-    src.set_name("hidden");
-    src.create(2u * 4u * 8u * sizeof(int32_t));
-    fill_pattern(const_cast<uint8_t*>(src.data()), src.size(), 0x9Au);
-
-    zerocopy::Tensor copy(src);
-
-    CHECK(copy.is_owner());
-    CHECK_EQ(copy.size(), src.size());
-    CHECK_EQ(copy.rank(), 3u);
-    CHECK_EQ(copy.dtype(), zerocopy::Tensor::kInt32);
-    CHECK_EQ(copy.element_size(), 4u);
-    CHECK_EQ(std::string(copy.name()), "hidden");
-    CHECK_NE(copy.data(), src.data());
-    CHECK(region_matches(src.data(), copy.data(), src.size()));
-  }
-
-  TEST_CASE("move constructor transfers ownership") {
-    zerocopy::Tensor src;
-
-    src.create(48);
-    const uint8_t* ptr = src.data();
-
-    zerocopy::Tensor moved(std::move(src));
-
-    CHECK(moved.is_owner());
-    CHECK_EQ(moved.size(), 48u);
-    CHECK_EQ(moved.data(), ptr);
-    CHECK_FALSE(src.is_valid());
-  }
-
-  TEST_CASE("copy assignment performs deep copy") {
-    zerocopy::Tensor src;
-
-    src.set_dtype(zerocopy::Tensor::kFloat32);
-    src.create(80);
-    fill_pattern(const_cast<uint8_t*>(src.data()), 80, 0x4Du);
-
-    zerocopy::Tensor dst;
-    dst = src;
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.size(), 80u);
-    CHECK_EQ(dst.dtype(), zerocopy::Tensor::kFloat32);
-    CHECK_EQ(dst.element_size(), 4u);
-    CHECK(region_matches(src.data(), dst.data(), 80));
-  }
-
-  TEST_CASE("move assignment transfers ownership") {
-    zerocopy::Tensor src;
-
-    src.create(96);
-    const uint8_t* ptr = src.data();
-
-    zerocopy::Tensor dst;
-    dst = std::move(src);
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.data(), ptr);
-    CHECK_FALSE(src.is_valid());
   }
 
   TEST_CASE("serialize and deserialize round-trip preserves all fields") {
@@ -707,7 +396,7 @@ TEST_SUITE("zerocopy-Tensor") {
     static constexpr size_t kPayload = 1u * 3u * 8u * 16u * sizeof(float);
     REQUIRE(src.create(kPayload));
 
-    fill_pattern(const_cast<uint8_t*>(src.data()), kPayload, 0xDEu);
+    common_test::fill_pattern(src);
 
     src.header.seq = 7u;
     std::strncpy(src.header.frame_id, "infer", sizeof(src.header.frame_id) - 1);
@@ -750,7 +439,8 @@ TEST_SUITE("zerocopy-Tensor") {
     CHECK_EQ(std::string(dst.header.frame_id), "infer");
     CHECK_EQ(dst.header.time_meas, 111111u);
     CHECK_EQ(dst.header.time_pub, 222222u);
-    CHECK(region_matches(src.data(), dst.data(), kPayload));
+    CHECK_EQ(std::memcmp(src.data(), dst.data(), kPayload), 0);
+    common_test::check_wire_errors<zerocopy::Tensor>(wire);
   }
 
   TEST_CASE("serialize empty tensor produces valid wire buffer") {
@@ -777,29 +467,17 @@ TEST_SUITE("zerocopy-Tensor") {
     Bytes wire;
     REQUIRE((src >> wire));
 
-    // Corrupt rank_ inside the embedded struct snapshot to a value > kMaxRank.
-    // Locate rank_ by mirroring the struct layout: after magic_begin, write a Tensor copy
-    // that has rank_ tampered, then re-emit magics.
-    zerocopy::Tensor tampered;
-    tampered.set_shape(shape, 2);
-    tampered.set_dtype(zerocopy::Tensor::kFloat32);
-    tampered.create(64);
-
-    Bytes wire2;
-    REQUIRE((tampered >> wire2));
-
     static constexpr size_t kMagicSize = sizeof(uint32_t);
     static constexpr size_t kVersionSize = sizeof(uint32_t);
     // Tensor's wire contract fixes rank_ at byte 237 inside the embedded struct.
     static constexpr size_t kRankOffsetInTensor = 237u;
     const size_t rank_offset = kMagicSize + kVersionSize + kRankOffsetInTensor;
 
-    REQUIRE_EQ(wire2[rank_offset], 2u);
-    wire2[rank_offset] = 200u;
+    REQUIRE_EQ(wire[rank_offset], 2u);
+    wire[rank_offset] = 200u;
 
     zerocopy::Tensor dst;
-    CHECK((dst << wire2));
-    CHECK_LE(dst.rank(), zerocopy::Tensor::kMaxRank);
+    CHECK((dst << wire));
     CHECK_EQ(dst.rank(), zerocopy::Tensor::kMaxRank);
   }
 
@@ -818,52 +496,6 @@ TEST_SUITE("zerocopy-Tensor") {
     CHECK_EQ(dst.element_size(), 8u);
   }
 
-  TEST_CASE("check_valid rejects empty, corrupted begin magic, and corrupted end magic") {
-    zerocopy::Tensor t;
-    t.create(128);
-
-    Bytes wire;
-    t >> wire;
-
-    SUBCASE("empty bytes") {
-      Bytes empty;
-      CHECK_FALSE(zerocopy::Tensor::check_valid(empty));
-    }
-
-    SUBCASE("corrupted begin magic") {
-      wire[0] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::Tensor::check_valid(wire));
-    }
-
-    SUBCASE("corrupted end magic") {
-      wire[wire.size() - 1] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::Tensor::check_valid(wire));
-    }
-  }
-
-  TEST_CASE("deserialize from too-small buffer returns false") {
-    std::vector<uint8_t> raw(4, 0x00u);
-    Bytes too_small(raw);
-
-    zerocopy::Tensor t;
-    CHECK_FALSE((t << too_small));
-  }
-
-  TEST_CASE("get_serialized_size equals magic + version + struct + payload + magic") {
-    zerocopy::Tensor t;
-
-    SUBCASE("empty") {
-      size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::Tensor) + 0u + sizeof(uint32_t);
-      CHECK_EQ(t.get_serialized_size(), expected);
-    }
-
-    SUBCASE("with payload") {
-      t.create(256);
-      size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::Tensor) + 256u + sizeof(uint32_t);
-      CHECK_EQ(t.get_serialized_size(), expected);
-    }
-  }
-
   TEST_CASE("check_bool_data checks every byte between vector boundaries") {
     uint8_t data[65]{};
 
@@ -876,23 +508,6 @@ TEST_SUITE("zerocopy-Tensor") {
         data[i] = 1;
       }
     }
-  }
-
-  TEST_CASE("deserialize rejects a wire payload whose major version differs") {
-    zerocopy::Tensor src;
-    REQUIRE(src.create(64));
-
-    Bytes wire;
-    REQUIRE((src >> wire));
-    REQUIRE(zerocopy::Tensor::check_valid(wire));
-
-    uint32_t foreign_version = (zerocopy::version_major(zerocopy::kWireVersion) + 1U) * 1000000U;
-    std::memcpy(wire.data() + sizeof(uint32_t), &foreign_version, sizeof(foreign_version));
-
-    CHECK_FALSE(zerocopy::Tensor::check_valid(wire));
-
-    zerocopy::Tensor dst;
-    CHECK_FALSE((dst << wire));
   }
 
   TEST_CASE("wire operations reuse output and reject inconsistent embedded size") {

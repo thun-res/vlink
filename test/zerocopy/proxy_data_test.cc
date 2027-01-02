@@ -31,8 +31,7 @@
 #include <limits>
 #include <string>
 
-#include "../common_test.h"
-#include "./zerocopy/header.h"
+#include "message_test_helpers.h"
 
 namespace {
 
@@ -85,49 +84,6 @@ TEST_SUITE("zerocopy-ProxyData") {
 
   TEST_CASE("sizeof is exactly 80 bytes") { CHECK_EQ(sizeof(zerocopy::ProxyData), 80u); }
 
-  TEST_CASE("all scalar setter/getter pairs round-trip") {
-    zerocopy::ProxyData pd;
-
-    pd.set_control_id(42u);
-    CHECK_EQ(pd.control_id(), 42u);
-
-    pd.set_mode(7u);
-    CHECK_EQ(pd.mode(), 7u);
-
-    pd.set_timestamp(1234567890LL);
-    CHECK_EQ(pd.timestamp(), 1234567890LL);
-
-    pd.set_seq(999LL);
-    CHECK_EQ(pd.seq(), 999LL);
-
-    pd.set_schema(5u);
-    CHECK_EQ(pd.schema(), 5u);
-  }
-
-  TEST_CASE("create with all fields populates url ser hostname and raw") {
-    Bytes raw = Bytes::create(32);
-
-    for (size_t i = 0; i < 32; ++i) {
-      raw.data()[i] = static_cast<uint8_t>(i);
-    }
-
-    zerocopy::ProxyData pd;
-    pd.set_control_id(1u);
-    pd.set_timestamp(5000LL);
-    pd.create(raw, "dds://my/topic", "protobuf", static_cast<uint32_t>(SchemaType::kProtobuf), "host01");
-
-    CHECK(pd.is_valid());
-    CHECK(pd.is_owner());
-    CHECK_EQ(pd.url(), "dds://my/topic");
-    CHECK_EQ(pd.ser(), "protobuf");
-    CHECK_EQ(pd.schema(), static_cast<uint32_t>(SchemaType::kProtobuf));
-    CHECK_EQ(pd.hostname(), "host01");
-
-    Bytes raw_view = pd.raw();
-    CHECK_EQ(raw_view.size(), 32u);
-    CHECK_EQ(std::memcmp(raw_view.data(), raw.data(), 32), 0);
-  }
-
   TEST_CASE("create without hostname leaves hostname empty") {
     Bytes raw = Bytes::create(8);
 
@@ -138,6 +94,8 @@ TEST_SUITE("zerocopy-ProxyData") {
     CHECK_EQ(pd.url(), "intra://topic");
     CHECK_EQ(pd.ser(), "raw");
     CHECK_EQ(pd.schema(), 0u);
+    pd.set_schema(5u);
+    CHECK_EQ(pd.schema(), 5u);
     CHECK(pd.hostname().empty());
   }
 
@@ -212,37 +170,22 @@ TEST_SUITE("zerocopy-ProxyData") {
     CHECK(pd.hostname().empty());
   }
 
-  TEST_CASE("shallow_copy aliases the tail buffer") {
-    Bytes raw = Bytes::create(8);
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://a", "raw");
-
-    zerocopy::ProxyData dst;
-    CHECK(dst.shallow_copy(src));
-
-    CHECK_FALSE(dst.is_owner());
-    CHECK_EQ(dst.url(), "dds://a");
-    CHECK_EQ(dst.ser(), "raw");
-  }
-
-  TEST_CASE("shallow_copy self returns false") {
-    Bytes raw = Bytes::create(8);
-
-    zerocopy::ProxyData pd;
-    pd.create(raw, "dds://a", "raw");
-
-    CHECK_FALSE(pd.shallow_copy(pd));
-  }
-
   TEST_CASE("copy helpers reject a source that borrows the destination owned buffer") {
     Bytes raw = Bytes::create(8u);
     zerocopy::ProxyData owner;
     owner.create(raw, "topic", "ser");
     REQUIRE(owner.is_owner());
+    CHECK_FALSE(owner.shallow_copy(owner));
+    CHECK_FALSE(owner.deep_copy(owner));
+    CHECK_FALSE(owner.move_copy(owner));
 
     zerocopy::ProxyData borrowed;
     REQUIRE(borrowed.shallow_copy(owner));
+
+    CHECK_FALSE(borrowed.is_owner());
+    CHECK_EQ(borrowed.url(), "topic");
+    CHECK_EQ(borrowed.ser(), "ser");
+    CHECK_EQ(borrowed.raw().data(), owner.raw().data());
 
     CHECK_FALSE(owner.shallow_copy(borrowed));
     CHECK_FALSE(owner.deep_copy(borrowed));
@@ -267,91 +210,36 @@ TEST_SUITE("zerocopy-ProxyData") {
     CHECK_EQ(dst.hostname(), "host");
   }
 
-  TEST_CASE("deep_copy self returns false") {
-    Bytes raw = Bytes::create(8);
-
-    zerocopy::ProxyData pd;
-    pd.create(raw, "dds://c", "raw");
-
-    CHECK_FALSE(pd.deep_copy(pd));
-  }
-
-  TEST_CASE("move_copy transfers ownership and invalidates source") {
-    Bytes raw = Bytes::create(16);
-
+  TEST_CASE("copy and move operators preserve metadata and payload ownership") {
     zerocopy::ProxyData src;
-    src.create(raw, "dds://d", "bytes");
-
-    zerocopy::ProxyData dst;
-    CHECK(dst.move_copy(src));
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.url(), "dds://d");
-    CHECK_FALSE(src.is_valid());
-  }
-
-  TEST_CASE("move_copy self returns false") {
-    Bytes raw = Bytes::create(8);
-
-    zerocopy::ProxyData pd;
-    pd.create(raw, "dds://e", "raw");
-
-    CHECK_FALSE(pd.move_copy(pd));
-  }
-
-  TEST_CASE("copy constructor performs deep copy") {
-    Bytes raw = Bytes::create(32);
-    raw.data()[0] = 0x42u;
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://copy_test", "protobuf", static_cast<uint32_t>(SchemaType::kProtobuf), "host_copy");
+    src.create(Bytes{0x42u}, "dds://topic", "protobuf", static_cast<uint32_t>(SchemaType::kProtobuf), "host");
+    REQUIRE(src.is_owner());
 
     zerocopy::ProxyData copy(src);
+    zerocopy::ProxyData assigned;
+    assigned = src;
 
-    CHECK(copy.is_owner());
-    CHECK_EQ(copy.url(), "dds://copy_test");
-    CHECK_EQ(copy.hostname(), "host_copy");
-    CHECK_EQ(copy.schema(), static_cast<uint32_t>(SchemaType::kProtobuf));
-  }
+    for (const auto* message : {&copy, &assigned}) {
+      CHECK(message->is_owner());
+      CHECK_EQ(message->url(), "dds://topic");
+      CHECK_EQ(message->hostname(), "host");
+      CHECK_EQ(message->schema(), static_cast<uint32_t>(SchemaType::kProtobuf));
+      CHECK_NE(message->raw().data(), src.raw().data());
+    }
 
-  TEST_CASE("move constructor transfers ownership") {
-    Bytes raw = Bytes::create(16);
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://move_test", "raw");
-
+    const auto* payload = src.raw().data();
     zerocopy::ProxyData moved(std::move(src));
-
     CHECK(moved.is_owner());
-    CHECK_EQ(moved.url(), "dds://move_test");
+    CHECK_EQ(moved.raw().data(), payload);
+    CHECK_EQ(moved.url(), "dds://topic");
     CHECK_FALSE(src.is_valid());
-  }
-
-  TEST_CASE("copy assignment performs deep copy") {
-    Bytes raw = Bytes::create(16);
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://assign_test", "bytes");
 
     zerocopy::ProxyData dst;
-    dst = src;
-
+    dst = std::move(moved);
     CHECK(dst.is_owner());
-    CHECK_EQ(dst.url(), "dds://assign_test");
-  }
-
-  TEST_CASE("move assignment transfers ownership") {
-    Bytes raw = Bytes::create(16);
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://move_assign_test", "raw");
-
-    zerocopy::ProxyData dst;
-    dst = std::move(src);
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.url(), "dds://move_assign_test");
-    CHECK_FALSE(src.is_valid());
+    CHECK_EQ(dst.raw().data(), payload);
+    CHECK_EQ(dst.url(), "dds://topic");
+    CHECK_FALSE(moved.is_valid());
   }
 
   TEST_CASE("serialize and deserialize round-trip preserves all fields") {
@@ -365,6 +253,9 @@ TEST_SUITE("zerocopy-ProxyData") {
     src.set_timestamp(9999LL);
     src.set_seq(42LL);
     src.create(raw, "dds://sensor/lidar", "protobuf", static_cast<uint32_t>(SchemaType::kProtobuf), "vehicle01");
+    REQUIRE(src.is_valid());
+    CHECK(src.is_owner());
+    CHECK_EQ(src.get_serialized_size(), 3u * sizeof(uint32_t) + sizeof(src) + src.size());
 
     Bytes wire;
     CHECK((src >> wire));
@@ -392,6 +283,7 @@ TEST_SUITE("zerocopy-ProxyData") {
     Bytes raw_view = dst.raw();
     REQUIRE_EQ(raw_view.size(), payload_str.size());
     CHECK_EQ(std::memcmp(raw_view.data(), payload_str.data(), payload_str.size()), 0);
+    common_test::check_wire_errors<zerocopy::ProxyData>(wire);
   }
 
   TEST_CASE("serialization reuses a correctly sized output buffer") {
@@ -502,41 +394,6 @@ TEST_SUITE("zerocopy-ProxyData") {
     }
   }
 
-  TEST_CASE("check_valid rejects empty, corrupted begin magic, and corrupted end magic") {
-    Bytes raw = Bytes::create(16);
-
-    zerocopy::ProxyData pd;
-    pd.create(raw, "dds://topic", "raw");
-
-    Bytes wire;
-    pd >> wire;
-
-    SUBCASE("empty bytes") {
-      Bytes empty;
-      CHECK_FALSE(zerocopy::ProxyData::check_valid(empty));
-    }
-
-    SUBCASE("corrupted begin magic") {
-      wire[0] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::ProxyData::check_valid(wire));
-    }
-
-    SUBCASE("corrupted end magic") {
-      wire[wire.size() - 1] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::ProxyData::check_valid(wire));
-    }
-  }
-
-  TEST_CASE("get_serialized_size equals magic + version + struct + payload + magic") {
-    Bytes raw = Bytes::create(20);
-
-    zerocopy::ProxyData pd;
-    pd.create(raw, "url", "ser");
-
-    size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::ProxyData) + pd.size() + sizeof(uint32_t);
-    CHECK_EQ(pd.get_serialized_size(), expected);
-  }
-
   TEST_CASE("is_valid checks internal region consistency") {
     zerocopy::ProxyData pd;
     CHECK_FALSE(pd.is_valid());
@@ -575,25 +432,6 @@ TEST_SUITE("zerocopy-ProxyData") {
     src.clear();
     CHECK_EQ(static_cast<int>(src.get_reserved()), 0);
     CHECK_EQ(static_cast<int>(src.get_reserved2()), 0);
-  }
-
-  TEST_CASE("deserialize rejects a wire payload whose major version differs") {
-    Bytes raw = Bytes::create(8);
-
-    zerocopy::ProxyData src;
-    src.create(raw, "dds://r", "ser");
-
-    Bytes wire;
-    REQUIRE((src >> wire));
-    REQUIRE(zerocopy::ProxyData::check_valid(wire));
-
-    uint32_t foreign_version = (zerocopy::version_major(zerocopy::kWireVersion) + 1U) * 1000000U;
-    std::memcpy(wire.data() + sizeof(uint32_t), &foreign_version, sizeof(foreign_version));
-
-    CHECK_FALSE(zerocopy::ProxyData::check_valid(wire));
-
-    zerocopy::ProxyData dst;
-    CHECK_FALSE((dst << wire));
   }
 
   TEST_CASE("assignment operators are safe under self-assignment") {

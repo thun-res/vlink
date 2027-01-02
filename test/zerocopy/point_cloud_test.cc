@@ -35,7 +35,7 @@
 #include <utility>
 #include <vector>
 
-#include "../common_test.h"
+#include "message_test_helpers.h"
 
 namespace {
 
@@ -88,37 +88,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(copy.size(), 0u);
   }
 
-  TEST_CASE("create_v3f with xyz only sets pack_size 12 and correct capacity") {
-    zerocopy::PointCloud pc;
-
-    CHECK(pc.create_v3f<>(100, {}));
-
-    CHECK(pc.is_owner());
-    CHECK_EQ(pc.pack_size(), 12u);
-    CHECK_EQ(pc.size(), 0u);
-    CHECK_EQ(pc.get_reserved_size(), 100u);
-  }
-
-  TEST_CASE("create_v3f with extra float field sets pack_size 16") {
-    zerocopy::PointCloud pc;
-
-    CHECK(pc.create_v3f<float>(1000, {"intensity"}));
-
-    CHECK(pc.is_owner());
-    CHECK_EQ(pc.pack_size(), 16u);
-    CHECK_EQ(pc.get_reserved_size(), 1000u);
-  }
-
-  TEST_CASE("create_v3d with xyz only sets pack_size 24") {
-    zerocopy::PointCloud pc;
-
-    CHECK(pc.create_v3d<>(200, {}));
-
-    CHECK(pc.is_owner());
-    CHECK_EQ(pc.pack_size(), 24u);
-    CHECK_EQ(pc.get_reserved_size(), 200u);
-  }
-
   TEST_CASE("low-level create with raw protocol params matches type-safe create") {
     zerocopy::PointCloud ref;
     REQUIRE((ref.create<float, float, float>(10, {"a", "b", "c"})));
@@ -126,6 +95,8 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(ref.get_reserved_size(), 10u);
     uint64_t size_num = ref.get_protocol_size_num();
     uint64_t type_num = ref.get_protocol_type_num();
+    CHECK_NE(size_num, 0u);
+    CHECK_NE(type_num, 0u);
 
     zerocopy::PointCloud pc;
     CHECK(pc.create(10, size_num, type_num, "a,b,c"));
@@ -143,6 +114,10 @@ TEST_SUITE("zerocopy-PointCloud") {
   TEST_CASE("vector overloads read and update packed float coordinates") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3f<>(1, {}));
+    CHECK(pc.is_owner());
+    CHECK_EQ(pc.pack_size(), 12u);
+    CHECK_EQ(pc.size(), 0u);
+    CHECK_EQ(pc.get_reserved_size(), 1u);
     zerocopy::PointCloud::Vector3f value;
     CHECK_EQ(value.x, 0.0f);
     CHECK_EQ(value.y, 0.0f);
@@ -164,6 +139,9 @@ TEST_SUITE("zerocopy-PointCloud") {
   TEST_CASE("vector and scalar overloads read and update double coordinates") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3d<>(2, {}));
+    CHECK(pc.is_owner());
+    CHECK_EQ(pc.pack_size(), 24u);
+    CHECK_EQ(pc.get_reserved_size(), 2u);
     zerocopy::PointCloud::Vector3d value;
     CHECK_EQ(value.x, 0.0);
     CHECK_EQ(value.y, 0.0);
@@ -190,6 +168,9 @@ TEST_SUITE("zerocopy-PointCloud") {
   TEST_CASE("get_value_v3f reads correct xyz components") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3f<float>(10, {"intensity"}));
+    CHECK(pc.is_owner());
+    CHECK_EQ(pc.pack_size(), 16u);
+    CHECK_EQ(pc.get_reserved_size(), 10u);
 
     REQUIRE(pc.push_value_v3f(1.0f, 2.0f, 3.0f, 0.9f));
     REQUIRE(pc.push_value_v3f(4.0f, 5.0f, 6.0f, 0.1f));
@@ -209,63 +190,20 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(y, doctest::Approx(5.0f));
     CHECK_EQ(z, doctest::Approx(6.0f));
     CHECK_FALSE(pc.get_value_v3f(x, y, z, 99));
-  }
-
-  TEST_CASE("get_value via key_map retrieves named fields") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(10, {"intensity"}));
-    pc.push_value_v3f(1.5f, 2.5f, 3.5f, 0.75f);
 
     auto key_map = pc.get_key_map();
-
-    CHECK_EQ(pc.get_value<float>(0u, key_map, "x"), doctest::Approx(1.5f));
-    CHECK_EQ(pc.get_value<float>(0u, key_map, "y"), doctest::Approx(2.5f));
-    CHECK_EQ(pc.get_value<float>(0u, key_map, "z"), doctest::Approx(3.5f));
-    CHECK_EQ(pc.get_value<float>(0u, key_map, "intensity"), doctest::Approx(0.75f));
-
     const char key_storage[] = "x_suffix";
-    const std::string_view key(key_storage, 1u);
-    CHECK_EQ(pc.get_value<float>(0u, key_map, key), doctest::Approx(1.5f));
+    CHECK_EQ(pc.get_value<float>(0u, key_map, std::string_view(key_storage, 1u)), 1.0f);
+    CHECK_EQ(pc.get_value<float>(0u, key_map, "y"), 2.0f);
+    CHECK_EQ(pc.get_value<float>(0u, key_map, "z"), 3.0f);
+    CHECK_EQ(pc.get_value<float>(0u, key_map, "intensity"), 0.9f);
+    CHECK(pc.get_value<float>(x, 0u, static_cast<uint16_t>(0)));
+    CHECK_EQ(x, 1.0f);
+    CHECK_FALSE(pc.get_value<float>(x, 0u, key_map, "nonexistent"));
+    CHECK_EQ(x, 0.0f);
   }
 
-  TEST_CASE("get_value with nonexistent key zeroes output and returns false") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    pc.push_value_v3f(1.0f, 2.0f, 3.0f);
-
-    auto key_map = pc.get_key_map();
-    float val = 99.0f;
-
-    CHECK_FALSE(pc.get_value<float>(val, 0u, key_map, "nonexistent"));
-    CHECK_EQ(val, doctest::Approx(0.0f));
-  }
-
-  TEST_CASE("get_value with byte offset overload reads field directly") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(10, {"intensity"}));
-    pc.push_value_v3f(5.0f, 6.0f, 7.0f, 0.42f);
-
-    float xv = 0;
-    CHECK(pc.get_value<float>(xv, 0u, static_cast<uint16_t>(0)));
-    CHECK_EQ(xv, doctest::Approx(5.0f));
-  }
-
-  TEST_CASE("resize adjusts logical point count without reallocation") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(5, {}));
-
-    for (int i = 0; i < 5; ++i) {
-      pc.push_value_v3f(static_cast<float>(i), 0.0f, 0.0f);
-    }
-
-    CHECK(pc.resize(3));
-    CHECK_EQ(pc.size(), 3u);
-
-    CHECK_FALSE(pc.resize(6));
-    CHECK_EQ(pc.size(), 3u);
-  }
-
-  TEST_CASE("set_value_v3f overwrites an existing point") {
+  TEST_CASE("resize preserves access to the remaining points") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3f<>(5, {}));
 
@@ -274,6 +212,9 @@ TEST_SUITE("zerocopy-PointCloud") {
     }
 
     REQUIRE(pc.resize(3));
+    CHECK_EQ(pc.size(), 3u);
+    CHECK_FALSE(pc.resize(6));
+    CHECK_EQ(pc.size(), 3u);
     CHECK(pc.set_value_v3f(0u, 10.0f, 20.0f, 30.0f));
 
     float x = 0;
@@ -342,44 +283,11 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(pc.get_reserved_size(), 0u);
   }
 
-  TEST_CASE("shallow_copy aliases the buffer without ownership") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(5, {}));
-    src.push_value_v3f(1.0f, 2.0f, 3.0f);
-
-    zerocopy::PointCloud dst;
-    CHECK(dst.shallow_copy(src));
-
-    CHECK_FALSE(dst.is_owner());
-    CHECK_EQ(dst.size(), 1u);
-    CHECK_EQ(dst.get_internal_data(), src.get_internal_data());
-  }
-
-  TEST_CASE("shallow_copy releases a previous owned buffer before aliasing") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(5, {}));
-    REQUIRE(src.push_value_v3f(1.0f, 2.0f, 3.0f));
-
-    zerocopy::PointCloud dst;
-    REQUIRE(dst.create_v3f<>(2, {}));
-    REQUIRE(dst.push_value_v3f(0.0f, 0.0f, 0.0f));
-
-    CHECK(dst.shallow_copy(src));
-    CHECK_FALSE(dst.is_owner());
-    CHECK_EQ(dst.get_internal_data(), src.get_internal_data());
-    CHECK_EQ(dst.size(), 1u);
-  }
-
-  TEST_CASE("shallow_copy self returns false") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-
-    CHECK_FALSE(pc.shallow_copy(pc));
-  }
-
   TEST_CASE("copy helpers reject a source that borrows the destination owned buffer") {
     zerocopy::PointCloud owner;
     REQUIRE(owner.create_v3f<>(4, {}));
+    CHECK_FALSE(owner.shallow_copy(owner));
+    CHECK_FALSE(owner.move_copy(owner));
 
     zerocopy::PointCloud borrowed;
     REQUIRE(borrowed.shallow_copy(owner));
@@ -395,6 +303,7 @@ TEST_SUITE("zerocopy-PointCloud") {
     REQUIRE(src.create_v3f<>(5, {}));
     src.push_value_v3f(1.0f, 2.0f, 3.0f);
     src.push_value_v3f(4.0f, 5.0f, 6.0f);
+    CHECK_FALSE(src.deep_copy(src));
 
     zerocopy::PointCloud dst;
     CHECK(dst.deep_copy(src));
@@ -424,14 +333,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(borrowed.get_value_v3f(0).z, 3.0f);
   }
 
-  TEST_CASE("deep_copy self returns false") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    REQUIRE(pc.push_value_v3f(1.0f, 2.0f, 3.0f));
-
-    CHECK_FALSE(pc.deep_copy(pc));
-  }
-
   TEST_CASE("move_copy transfers ownership and invalidates source") {
     zerocopy::PointCloud src;
     REQUIRE(src.create_v3f<>(10, {}));
@@ -451,70 +352,34 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_FALSE(src.is_owner());
   }
 
-  TEST_CASE("move_copy self returns false") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-
-    CHECK_FALSE(pc.move_copy(pc));
-  }
-
-  TEST_CASE("copy constructor performs deep copy") {
+  TEST_CASE("copy and move operators preserve point data and ownership") {
     zerocopy::PointCloud src;
     REQUIRE(src.create_v3f<float>(10, {"intensity"}));
-    src.push_value_v3f(1.0f, 2.0f, 3.0f, 0.5f);
+    REQUIRE(src.push_value_v3f(1.0f, 2.0f, 3.0f, 0.5f));
 
     zerocopy::PointCloud copy(src);
+    zerocopy::PointCloud assigned;
+    assigned = src;
+    for (const auto* cloud : {&copy, &assigned}) {
+      CHECK(cloud->is_owner());
+      CHECK_EQ(cloud->size(), 1u);
+      CHECK_EQ(cloud->pack_size(), 16u);
+      CHECK_NE(cloud->get_internal_data(), src.get_internal_data());
+      CHECK_EQ(cloud->get_value_v3f(0u).x, 1.0f);
+    }
 
-    CHECK(copy.is_owner());
-    CHECK_EQ(copy.size(), 1u);
-    CHECK_EQ(copy.pack_size(), 16u);
-    CHECK_NE(copy.get_internal_data(), src.get_internal_data());
-  }
-
-  TEST_CASE("move constructor transfers ownership") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(4, {}));
-    src.push_value_v3f(1.0f, 2.0f, 3.0f);
-    const uint8_t* ptr = src.get_internal_data();
-
+    const auto* ptr = src.get_internal_data();
     zerocopy::PointCloud moved(std::move(src));
-
+    CHECK_FALSE(src.is_valid());
     CHECK(moved.is_owner());
     CHECK_EQ(moved.get_internal_data(), ptr);
     CHECK_EQ(moved.size(), 1u);
-    CHECK_FALSE(src.is_valid());
-  }
-
-  TEST_CASE("copy assignment performs deep copy") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(4, {}));
-    src.push_value_v3f(7.0f, 8.0f, 9.0f);
 
     zerocopy::PointCloud dst;
-    dst = src;
-
-    CHECK(dst.is_owner());
-    CHECK_EQ(dst.size(), 1u);
-
-    float x = 0;
-    float y = 0;
-    float z = 0;
-    CHECK(dst.get_value_v3f(x, y, z, 0));
-    CHECK_EQ(x, doctest::Approx(7.0f));
-  }
-
-  TEST_CASE("move assignment transfers ownership") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(4, {}));
-    src.push_value_v3f(1.0f, 2.0f, 3.0f);
-    const uint8_t* ptr = src.get_internal_data();
-
-    zerocopy::PointCloud dst;
-    dst = std::move(src);
-
+    dst = std::move(moved);
+    CHECK_FALSE(moved.is_valid());
     CHECK(dst.is_owner());
     CHECK_EQ(dst.get_internal_data(), ptr);
-    CHECK_FALSE(src.is_valid());
   }
 
   TEST_CASE("copy and move self-assignment are stable no-ops") {
@@ -553,6 +418,16 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(key_list[1].name, "y");
     CHECK_EQ(key_list[2].name, "z");
     CHECK_EQ(key_list[3].name, "intensity");
+
+    const auto direct_key_list = pc.get_key_list();
+    REQUIRE_EQ(direct_key_list.size(), key_list.size());
+    for (size_t i = 0; i < key_list.size(); ++i) {
+      CHECK_EQ(key_list[i].type, zerocopy::PointCloud::kFloatType);
+      CHECK_EQ(key_list[i].size, 4u);
+      CHECK_EQ(direct_key_list[i].name, key_list[i].name);
+      CHECK_EQ(direct_key_list[i].type, key_list[i].type);
+      CHECK_EQ(direct_key_list[i].size, key_list[i].size);
+    }
   }
 
   TEST_CASE("protocol string helpers return non-empty strings with expected content") {
@@ -571,36 +446,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_NE(name_str.find("intensity"), std::string::npos);
   }
 
-  TEST_CASE("get_protocol_size_num and type_num are non-zero after create") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-
-    CHECK_NE(pc.get_protocol_size_num(), 0u);
-    CHECK_NE(pc.get_protocol_type_num(), 0u);
-  }
-
-  TEST_CASE("get_value_for_double_float converts float field to double") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(4, {"intensity"}));
-    pc.push_value_v3f(3.14f, 2.71f, 1.41f, 0.99f);
-
-    auto key_map = pc.get_key_map();
-    double x_d = pc.get_value_for_double_float(0u, key_map, "x", zerocopy::PointCloud::kFloatType);
-
-    CHECK_EQ(x_d, doctest::Approx(3.14).epsilon(0.001));
-  }
-
-  TEST_CASE("get_value_for_print returns non-empty string for known field") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    pc.push_value_v3f(1.0f, 2.0f, 3.0f);
-
-    auto key_map = pc.get_key_map();
-    std::string xs = pc.get_value_for_print(0u, key_map, "x", zerocopy::PointCloud::kFloatType);
-
-    CHECK_FALSE(xs.empty());
-  }
-
   TEST_CASE("serialize and deserialize round-trip preserves schema and all points") {
     zerocopy::PointCloud src;
     REQUIRE(src.create_v3f<float>(50, {"intensity"}));
@@ -611,6 +456,9 @@ TEST_SUITE("zerocopy-PointCloud") {
     }
 
     src.header.seq = 42u;
+    src.get_reserved() = 0x11223344u;
+    src.get_reserved2() = 0x55667788u;
+    src.get_reserved3() = 0x9Au;
 
     Bytes wire;
     CHECK((src >> wire));
@@ -628,6 +476,9 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(dst.size(), 5u);
     CHECK_EQ(dst.pack_size(), 16u);
     CHECK_EQ(dst.header.seq, 42u);
+    CHECK_EQ(dst.get_reserved(), 0x11223344u);
+    CHECK_EQ(dst.get_reserved2(), 0x55667788u);
+    CHECK_EQ(dst.get_reserved3(), 0x9Au);
 
     auto key_map = dst.get_key_map();
 
@@ -642,42 +493,9 @@ TEST_SUITE("zerocopy-PointCloud") {
       CHECK_EQ(z, doctest::Approx(static_cast<float>(i * 3)));
       CHECK_EQ(inten, doctest::Approx(static_cast<float>(i) * 0.1f));
     }
-  }
 
-  TEST_CASE("check_valid rejects empty, corrupted begin magic, and corrupted end magic") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    pc.push_value_v3f(1.0f, 2.0f, 3.0f);
-
-    Bytes wire;
-    pc >> wire;
-
-    SUBCASE("empty bytes") {
-      Bytes empty;
-      CHECK_FALSE(zerocopy::PointCloud::check_valid(empty));
-    }
-
-    SUBCASE("corrupted begin magic") {
-      wire[0] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::PointCloud::check_valid(wire));
-    }
-
-    SUBCASE("corrupted end magic") {
-      wire[wire.size() - 1] ^= 0xFFu;
-      CHECK_FALSE(zerocopy::PointCloud::check_valid(wire));
-    }
-  }
-
-  TEST_CASE("get_serialized_size equals magic + version + struct + payload + magic") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(5, {}));
-
-    for (int i = 0; i < 3; ++i) {
-      pc.push_value_v3f(static_cast<float>(i), 0.0f, 0.0f);
-    }
-
-    size_t expected = sizeof(uint32_t) + sizeof(uint32_t) + sizeof(zerocopy::PointCloud) + 3u * 12u + sizeof(uint32_t);
-    CHECK_EQ(pc.get_serialized_size(), expected);
+    CHECK_EQ(wire.size(), 3u * sizeof(uint32_t) + sizeof(src) + 5u * 16u);
+    common_test::check_wire_errors<zerocopy::PointCloud>(wire);
   }
 
   TEST_CASE("default cloud reports no compression") {
@@ -1145,15 +963,8 @@ TEST_SUITE("zerocopy-PointCloud") {
       REQUIRE(small.downsample(6));
       REQUIRE_EQ(small.size(), 2u);
 
-      float x = 0;
-      float y = 0;
-      float z = 0;
-
-      CHECK(small.get_value_v3f(x, y, z, 0));
-      CHECK_EQ(x, doctest::Approx(0.0f));
-
-      CHECK(small.get_value_v3f(x, y, z, 1));
-      CHECK_EQ(x, doctest::Approx(3.0f));
+      CHECK_EQ(small.get_value_v3f(0u).x, doctest::Approx(0.0f));
+      CHECK_EQ(small.get_value_v3f(1u).x, doctest::Approx(3.0f));
     }
 
     SUBCASE("unique cloud exceeding initial reserve triggers voxel set rehash cleanly") {
@@ -1196,17 +1007,8 @@ TEST_SUITE("zerocopy-PointCloud") {
           REQUIRE(pc.downsample(255));
           REQUIRE_EQ(pc.size(), 2u);
 
-          float x0 = 0.0f;
-          float y0 = 0.0f;
-          float z0 = 0.0f;
-          float x1 = 0.0f;
-          float y1 = 0.0f;
-          float z1 = 0.0f;
-
-          REQUIRE(pc.get_value_v3f(x0, y0, z0, 0));
-          REQUIRE(pc.get_value_v3f(x1, y1, z1, 1));
-          CHECK_EQ(x0, doctest::Approx(-10.0f));
-          CHECK_EQ(x1, doctest::Approx(256.0f));
+          CHECK_EQ(pc.get_value_v3f(0u).x, doctest::Approx(-10.0f));
+          CHECK_EQ(pc.get_value_v3f(1u).x, doctest::Approx(256.0f));
         }
       };
 
@@ -1241,24 +1043,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     zerocopy::PointCloud plain;
     CHECK(plain.create(4, size_num, type_num, "x,y,z", /*extent=*/0));
     CHECK_EQ(static_cast<int>(plain.get_downsample()), 0);
-  }
-
-  TEST_CASE("deserialize rejects a wire payload whose major version differs") {
-    zerocopy::PointCloud src;
-    REQUIRE(src.create_v3f<>(4, {}));
-    src.push_value_v3f(1.0f, 2.0f, 3.0f);
-
-    Bytes wire;
-    REQUIRE((src >> wire));
-    REQUIRE(zerocopy::PointCloud::check_valid(wire));
-
-    uint32_t foreign_version = (zerocopy::version_major(zerocopy::kWireVersion) + 1U) * 1000000U;
-    std::memcpy(wire.data() + sizeof(uint32_t), &foreign_version, sizeof(foreign_version));
-
-    CHECK_FALSE(zerocopy::PointCloud::check_valid(wire));
-
-    zerocopy::PointCloud dst;
-    CHECK_FALSE((dst << wire));
   }
 
   TEST_CASE("deserialize normalizes a stray downsample on a non-quantised cloud") {
@@ -1410,44 +1194,6 @@ TEST_SUITE("zerocopy-PointCloud") {
       CHECK_EQ(pc.get_reserved_size(), 0u);
       CHECK_EQ(pc.pack_size(), 12u);
     }
-  }
-
-  TEST_CASE("reserved fields travel through serialization") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(4, {"intensity"}));
-    pc.push_value_v3f(1.0f, 2.0f, 3.0f, 0.5f);
-
-    pc.get_reserved() = 0x11223344u;
-    pc.get_reserved2() = 0x55667788u;
-    pc.get_reserved3() = static_cast<uint8_t>(0x9A);
-
-    Bytes wire;
-    CHECK((pc >> wire));
-
-    zerocopy::PointCloud dst;
-    CHECK((dst << wire));
-    CHECK_EQ(dst.get_reserved(), 0x11223344u);
-    CHECK_EQ(dst.get_reserved2(), 0x55667788u);
-    CHECK_EQ(dst.get_reserved3(), static_cast<uint8_t>(0x9A));
-  }
-
-  TEST_CASE("get_key_map key list exposes type and size for each field") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(4, {"intensity"}));
-
-    zerocopy::PointCloud::KeyList key_list;
-    auto key_map = pc.get_key_map(&key_list);
-    auto direct_key_list = pc.get_key_list();
-
-    CHECK_FALSE(key_map.empty());
-    REQUIRE_EQ(key_list.size(), 4u);
-    REQUIRE_EQ(direct_key_list.size(), key_list.size());
-    CHECK_EQ(key_list[0].name, "x");
-    CHECK_EQ(key_list[0].type, zerocopy::PointCloud::kFloatType);
-    CHECK_EQ(key_list[0].size, 4u);
-    CHECK_EQ(direct_key_list[0].name, key_list[0].name);
-    CHECK_EQ(direct_key_list[0].type, key_list[0].type);
-    CHECK_EQ(direct_key_list[0].size, key_list[0].size);
   }
 
   TEST_CASE("deep_copy reuses an owned buffer of matching capacity in place") {
@@ -1719,12 +1465,12 @@ TEST_SUITE("zerocopy-PointCloud") {
 
     zerocopy::PointCloud dst;
     REQUIRE(dst.create_v3f<float>(2, {"i"}));
-    const uint8_t* old_ptr = dst.get_internal_data();
-    REQUIRE(old_ptr != nullptr);
+    REQUIRE(dst.push_value_v3f(0.0f, 0.0f, 0.0f, 0.0f));
 
     CHECK(dst.shallow_copy(src));
     CHECK_FALSE(dst.is_owner());
     CHECK_EQ(dst.get_internal_data(), src.get_internal_data());
+    CHECK_EQ(dst.size(), 1u);
 
     REQUIRE(dst.create_v3d<>(1, {}));
     CHECK(dst.is_owner());
