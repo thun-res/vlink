@@ -409,7 +409,9 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   player->run();
 
-  recorder->clear_bag_interface();
+  if VUNLIKELY (!clear_bag_plugin(*recorder)) {
+    clone_write_failed = true;
+  }
 
   progress_timer.stop();
   progress_timer.detach();

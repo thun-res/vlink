@@ -140,6 +140,17 @@ static int load_and_bind_bag_plugin(vlink::Plugin& plugin, const std::string& pl
   return 0;
 }
 
+template <typename BagT>
+[[nodiscard]] static bool clear_bag_plugin(BagT& bag) {
+  try {
+    bag.clear_bag_interface();
+    return true;
+  } catch (const std::exception& e) {
+    std::cerr << "Failed to flush bag plugin: " << e.what() << std::endl;
+    return false;
+  }
+}
+
 [[nodiscard]] inline std::filesystem::path bag_path_from_utf8(const std::string& path) {
 #ifdef _WIN32
   return std::filesystem::path(vlink::Helpers::string_to_wstring(path));

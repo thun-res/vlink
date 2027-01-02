@@ -167,10 +167,7 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
         node->deinit();
       }
 
-      try {
-        writer.clear_bag_interface();
-      } catch (const std::exception& e) {
-        std::cerr << "Failed to flush bag plugin: " << e.what() << std::endl;
+      if VUNLIKELY (!clear_bag_plugin(writer)) {
         status = 1;
       }
     }

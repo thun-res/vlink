@@ -79,7 +79,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   std::shared_ptr<vlink::BagReader> player;
 
-  std::unordered_map<std::string, std::shared_ptr<RawPub>> pub_map;
+  auto pub_map = std::make_shared<std::unordered_map<std::string, std::shared_ptr<RawPub>>>();
 
   const auto filter_list = vlink::Helpers::split_filters(filter);
 
@@ -218,10 +218,10 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
       return -1;
     }
 
-    pub_map.emplace(url, std::move(pub));
+    pub_map->emplace(url, std::move(pub));
   }
 
-  if VUNLIKELY (pub_map.empty()) {
+  if VUNLIKELY (pub_map->empty()) {
     std::cerr << "Can't find any urls to play." << std::endl;
     has_quit = true;
     return -1;
@@ -229,11 +229,11 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   const bool has_subscribers =
       blank_delay_ms + discovery.get() < kNoSubscriberTimeoutMs &&
-      std::any_of(pub_map.begin(), pub_map.end(), [](const auto& entry) { return entry.second->has_subscribers(); });
+      std::any_of(pub_map->begin(), pub_map->end(), [](const auto& entry) { return entry.second->has_subscribers(); });
   const auto budget_ms = has_subscribers ? kDiscoveryTimeoutMs : kNoSubscriberTimeoutMs;
   const auto timeout_ms = static_cast<int64_t>(std::max(0.0, budget_ms - blank_delay_ms));
 
-  for (const auto& [url, pub] : pub_map) {
+  for (const auto& [url, pub] : *pub_map) {
     const auto remaining = timeout_ms - discovery.get();
 
     if (remaining <= 0) {
@@ -262,7 +262,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     return player_ptr->get_split_index();
   };
 
-  player->register_output_callback([player_ptr = player.get(), actions = actions, &pub_map](const vlink::Frame& frame) {
+  player->register_output_callback([player_ptr = player.get(), actions = actions, pub_map](const vlink::Frame& frame) {
     const int64_t timestamp = frame.timestamp;
     const std::string& url = frame.url;
     const vlink::ActionType action_type = frame.action_type;
@@ -280,9 +280,9 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
       }
     }
 
-    auto iter = pub_map.find(url);
+    auto iter = pub_map->find(url);
 
-    if (iter == pub_map.end()) {
+    if (iter == pub_map->end()) {
       if (pause_to_next_flag) {
         player_ptr->pause_to_next();
       }
@@ -428,9 +428,9 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   config.auto_quit = true;
 
   if (!filter_list.empty()) {
-    config.filter_urls.reserve(pub_map.size());
+    config.filter_urls.reserve(pub_map->size());
 
-    for (const auto& entry : pub_map) {
+    for (const auto& entry : *pub_map) {
       config.filter_urls.emplace(entry.first);
     }
   }
@@ -439,9 +439,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   player->run();
 
-  const bool play_read_failed = player->fail();
-
-  player->clear_bag_interface();
+  const bool play_read_failed = !clear_bag_plugin(*player) || player->fail();
 
   has_quit = true;
 
@@ -453,10 +451,11 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     std::cout.flush();
   }
 
+  player.reset();
   plugin.clear();
 
   if (!is_broken.load(std::memory_order_relaxed) && !play_read_failed) {
-    for (const auto& [url, pub] : pub_map) {
+    for (const auto& [url, pub] : *pub_map) {
       const auto transport = pub->get_transport_type();
 
       if (transport == vlink::TransportType::kDds || transport == vlink::TransportType::kDdsc ||
@@ -466,8 +465,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     }
   }
 
-  pub_map.clear();
-  player.reset();
+  pub_map.reset();
 
   if (!quiet_flag) {
     std::cout << "\033[2K\r";

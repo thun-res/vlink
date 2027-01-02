@@ -502,7 +502,10 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
       }
     }
 
-    writer->clear_bag_interface();
+    if VUNLIKELY (!clear_bag_plugin(*writer)) {
+      write_failed = true;
+    }
+
     writer->close();
 
     if VUNLIKELY (read_failed || write_failed || writer->fail() || has_quit) {
