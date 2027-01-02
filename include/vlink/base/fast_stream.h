@@ -182,6 +182,10 @@ class VLINK_EXPORT FastStream : public std::ostream {
   FastStream& push(T&& value);
 
  private:
+  FastStream& push_cstr(const char* value);
+
+  FastStream& push_string_view(std::string_view value);
+
   FastStream& push_floating(float value);
 
   FastStream& push_floating(double value);
@@ -246,25 +250,11 @@ inline FastStream& FastStream::push(T&& value) {
   using ValueT = Traits::RemoveCvref<T>;
 
   if constexpr (std::is_array_v<ValueT> && std::is_same_v<std::remove_extent_t<ValueT>, char>) {
-    if VLIKELY (width() == 0) {
-      return write_raw(value, std::char_traits<char>::length(value));
-    }
+    return push_string_view(std::string_view(value, std::char_traits<char>::length(value)));
   } else if constexpr (std::is_same_v<ValueT, char*> || std::is_same_v<ValueT, const char*>) {
-    if VUNLIKELY (!value) {
-      return *this;
-    }
-
-    if VLIKELY (width() == 0) {
-      return write_raw(value, std::char_traits<char>::length(value));
-    }
-  } else if constexpr (std::is_same_v<ValueT, std::string>) {
-    if VLIKELY (width() == 0) {
-      return write_raw(value.data(), value.size());
-    }
-  } else if constexpr (std::is_same_v<ValueT, std::string_view>) {
-    if VLIKELY (width() == 0) {
-      return write_raw(value.data(), value.size());
-    }
+    return push_cstr(value);
+  } else if constexpr (std::is_same_v<ValueT, std::string> || std::is_same_v<ValueT, std::string_view>) {
+    return push_string_view(value);
   } else if constexpr (std::is_same_v<ValueT, float> || std::is_same_v<ValueT, double>) {
     return push_floating(value);
   } else if constexpr (std::is_integral_v<ValueT> && sizeof(std::decay_t<ValueT>) <= sizeof(uint64_t) &&

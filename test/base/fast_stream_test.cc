@@ -307,6 +307,40 @@ TEST_SUITE("base-FastStream") {
 
     CHECK_EQ(s.size(), 18000u);
   }
+
+  TEST_CASE("push handles string types with width, nullptr, and embedded NUL") {
+    FastStream s;
+
+    const char* null_ptr = nullptr;
+    s.width(5);
+    s.push(null_ptr);
+    CHECK_EQ(s.take_view(), "");
+    CHECK_EQ(s.width(), 5);
+
+    s.reset();
+    s.width(5);
+    s.push("ab");
+    CHECK_EQ(s.take_view(), "   ab");
+
+    s.reset();
+    s.width(5);
+    s.push(std::string("cd"));
+    CHECK_EQ(s.take_view(), "   cd");
+
+    s.reset();
+    s.width(5);
+    s.push(std::string_view("ef"));
+    CHECK_EQ(s.take_view(), "   ef");
+
+    s.reset();
+    const char arr[] = {'x', '\0', 'y'};
+    s.push(arr);
+    CHECK_EQ(s.take_view(), "x");
+
+    s.reset();
+    s.push(std::string("x\0y", 3U));
+    CHECK_EQ(s.take_view().size(), 3U);
+  }
 }
 
 // NOLINTEND

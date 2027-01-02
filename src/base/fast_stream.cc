@@ -63,6 +63,30 @@ FastStream& FastStream::write_raw(const char* data, size_t len) {
   return *this;
 }
 
+FastStream& FastStream::push_cstr(const char* value) {
+  if VUNLIKELY (!value) {
+    return *this;
+  }
+
+  if VLIKELY (width() == 0) {
+    return write_raw(value, std::char_traits<char>::length(value));
+  }
+
+  static_cast<std::ostream&>(*this) << value;
+
+  return *this;
+}
+
+FastStream& FastStream::push_string_view(std::string_view value) {
+  if VLIKELY (width() == 0) {
+    return write_raw(value.data(), value.size());
+  }
+
+  static_cast<std::ostream&>(*this) << value;
+
+  return *this;
+}
+
 FastStream& FastStream::push_floating(float value) {
   if VLIKELY (width() == 0 && precision() == 6 && flags() == (std::ios_base::dec | std::ios_base::skipws) &&
               buf_.is_classic_locale()) {
