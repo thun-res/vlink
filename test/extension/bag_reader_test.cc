@@ -3571,7 +3571,7 @@ TEST_SUITE("extension-BagReader") {
       REQUIRE(writer != nullptr);
 
       constexpr int kTopics = 160;
-      constexpr int kRepeatsPerTopic = 2;
+      static constexpr int kRepeatsPerTopic = 2;
       constexpr int kTotalFrames = kTopics * kRepeatsPerTopic;
       const std::string large_body(512U * 1024U, 'Z');
 
