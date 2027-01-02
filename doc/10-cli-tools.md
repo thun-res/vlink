@@ -380,7 +380,7 @@ vlink-bag tag /tmp/test.vdb "highway_test_20260317"
 
 #### daemon 子命令
 
-`vlink-trigger daemon` 使用内置默认配置启动守护进程，随后常驻缓冲直至收到终止信号；可通过 `-c` 指定 JSON 配置。以下示例使用当前目录的文件，deb、rpm 和 Arch 包的示例配置位于 `/usr/share/vlink/vlink-trigger/`：
+`vlink-trigger daemon` 使用内置默认配置启动守护进程，可通过 `-c` 指定 JSON 配置。收到终止信号后等待当前录制完成。仿真时钟暂停或速率为零时，先处理已到期和已入队的任务，再取消尚未到期的触发窗口。以下示例使用当前目录的文件，deb、rpm 和 Arch 包的示例配置位于 `/usr/share/vlink/vlink-trigger/`：
 
 ```bash
 vlink-trigger daemon
@@ -411,14 +411,14 @@ daemon 在指定 `-c` 时先读取 JSON，再按字段应用命令行中**显式
 | `method_url` | `dds://trigger/method` | 控制面 RPC 的服务 URL（scheme 决定后端，可换 `shm://` 等），客户端 `-m` 须与之一致 |
 | `dump_dir` | `{tmp}/vlink-trigger` | 落盘目录，空则取系统临时目录下的 `vlink-trigger` |
 | `allow_outside_dir` | `true` | 是否允许 RPC 的显式 `out_file` 位于 `dump_dir` 外；设为 `false` 时限制在 `dump_dir` 内。该开关不改变相对路径基准和后缀校验 |
-| `file_type` | `vdb` | 落盘格式：`vdb`（SQLite 容器）/ `vcap`（MCAP 容器，别名 `mcap`） |
+| `file_type` | `vdb` | 落盘格式：`vdb`（要求启用 SQLite，否则守护进程拒绝启动）/ `vcap`（MCAP 容器，别名 `mcap`） |
 | `default_pre_ms` | `15000` | 默认触发前窗口（毫秒） |
 | `default_post_ms` | `0` | 默认触发后窗口（毫秒） |
 | `default_max_packet_size` | `4` | 默认单包上限（MB），`0` 表示不限制，超限的包丢弃 |
 | `default_max_size` | `0` | 默认每 URL 缓冲字节上限（MB），`0` 不限制 |
 | `max_cache_size` | `2048` | 全局缓冲字节上限（MB），跨所有 URL 汇总；首次超限时输出警告，超限腾挪仅发生在正接收数据的 URL 自身环内，不会跨 URL 淘汰他人历史 |
 | `retention_guard_ms` | `500` | 额外保留裕量（毫秒），吸收落盘定时抖动 |
-| `max_dump_file_count` | `10` | 落盘文件保留上限；仅自动命名的落盘触发轮转，按后缀统计并清理 `dump_dir` 下最旧文件（显式 `out_file` 的落盘不触发轮转） |
+| `max_dump_file_count` | `10` | 落盘文件保留上限；仅自动命名的文件成功关闭后触发轮转，按后缀统计并清理 `dump_dir` 下最旧文件（显式 `out_file` 的落盘不触发轮转） |
 | `enable_compress` | `false` | 落盘 bag 是否压缩 |
 | `enable_chunk_crc` | `false` | VCAP/MCAP 落盘时计算 chunk CRC；VDB 忽略 |
 | `busy_skip_data` | `false` | 落盘进行中丢弃新到数据（会在环形缓冲留下时间空洞） |

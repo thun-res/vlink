@@ -674,22 +674,25 @@ bool VCAPWriter::open(const std::string& path, bool fatal_on_error) {
 
   status = impl_->writer->write(header_meta_data);
 
-  if VUNLIKELY (!status.ok()) {
-    impl_->writer->close();                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->writer->terminate();                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->writer.reset();                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->output.close();                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->split_file_list.resize(split_file_count);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if VUNLIKELY (!status.ok() || !impl_->output) {
+    // LCOV_EXCL_START GCOVR_EXCL_START
+    impl_->writer->terminate();
+    impl_->writer.reset();
+    impl_->output.close();
+    impl_->split_file_list.resize(split_file_count);
+
+    const char* error = status.ok() ? "output stream failure" : status.message.c_str();
 
     if (fatal_on_error) {
-      CLOG_F("VCAPWriter: Failed to write header meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-             status.message.c_str());                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      std::error_code remove_ec;
+      std::filesystem::remove(impl_->active_path, remove_ec);
+      CLOG_F("VCAPWriter: Failed to write header meta data, error = %s.", error);
     } else {
-      CLOG_E("VCAPWriter: Failed to write header meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-             status.message.c_str());                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      CLOG_E("VCAPWriter: Failed to write header meta data, error = %s.", error);
     }
 
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;
+    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
   impl_->last_timestamp = 0;

@@ -21,6 +21,8 @@
  * limitations under the License.
  */
 
+#include <vlink/base/clock.h>
+
 #include "./trigger_common.h"
 
 struct DaemonOptions final {
@@ -531,6 +533,13 @@ int run_daemon(const DaemonArguments& arguments) {
     return 1;
   }
 
+#ifndef VLINK_ENABLE_SQLITE
+  if (config.file_type == vlink::TriggerRecorder::kVdb) {
+    std::cerr << "VDB requires SQLite support. Set file_type to vcap." << std::endl;
+    return 1;
+  }
+#endif
+
   if (arguments.bag_plugin_lib) {
     options.bag_plugin_lib = *arguments.bag_plugin_lib;
   }
@@ -765,6 +774,14 @@ int run_daemon(const DaemonArguments& arguments) {
   server.reset();
 
   while (recorder->is_dumping()) {
+    const double rate = vlink::Clock::get_rate();
+
+    if (vlink::Clock::is_paused() || !std::isfinite(rate) || rate <= 0.0) {
+      recorder->post_task([]() {});
+      recorder->wait_for_idle();
+      break;
+    }
+
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 

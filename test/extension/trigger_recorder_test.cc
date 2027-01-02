@@ -36,6 +36,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -204,10 +205,22 @@ class CountingBagPlugin final : public vlink::BagPluginInterface {
   }
 
   void on_write(const Frame& frame) override {
+    if (throw_on_write) {
+      throw std::runtime_error("write failed");
+    }
+
     ++writes;
     do_callback(frame);
   }
 
+  void flush() override {
+    if (emit_invalid_tail) {
+      do_callback(Frame{});
+    }
+  }
+
+  bool throw_on_write{false};
+  bool emit_invalid_tail{false};
   std::atomic<int> reads{0};
   std::atomic<int> writes{0};
 };
@@ -492,6 +505,36 @@ TEST_SUITE("extension-TriggerRecorder") {
       recorder.wait_for_quit();
     }
 
+    SUBCASE("paused shutdown drains queued writes and abandons the pending post window") {
+      vlink::Clock::use_sim_clock(0U, 1.0, true);
+      params.post_ms = 0;
+      params.out_file = scratch.path + "/immediate" + common_test::kBagSuffixes[0];
+      REQUIRE(recorder.dump(params));
+      REQUIRE(recorder.wait_for_idle(5000));
+      REQUIRE_EQ(plugin->finished.load(), 1);
+      CHECK(std::filesystem::exists(params.out_file));
+
+      params.post_ms = 300;
+      params.out_file = scratch.path + "/due" + common_test::kBagSuffixes[0];
+      REQUIRE(recorder.dump(params));
+      REQUIRE(vlink::Clock::advance_ns(300'000'000ULL));
+      REQUIRE(recorder.post_task([]() {}));
+      REQUIRE(recorder.wait_for_idle(5000));
+      REQUIRE_EQ(plugin->finished.load(), 2);
+      CHECK(std::filesystem::exists(params.out_file));
+
+      params.out_file = out;
+      REQUIRE(recorder.dump(params));
+      REQUIRE(recorder.post_task([]() {}));
+      REQUIRE(recorder.wait_for_idle(5000));
+      REQUIRE(recorder.is_dumping());
+      recorder.quit();
+      REQUIRE(recorder.wait_for_quit(5000));
+      REQUIRE_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->last_result.error, "dump abandoned at shutdown");
+      CHECK_FALSE(std::filesystem::exists(out));
+    }
+
     SUBCASE("quit") {
       auto stopped = recorder.invoke_task([&recorder, params = std::move(params)] {
         return recorder.dump(params) && recorder.is_dumping() && !recorder.dump() && recorder.quit();
@@ -619,11 +662,17 @@ TEST_SUITE("extension-TriggerRecorder") {
     CHECK_GT(reader->get_info().message_count, 0);
   }
 
-  TEST_CASE("generated paths sanitize separators, avoid collisions and rotate the oldest dump") {
+  TEST_CASE("generated paths sanitize separators, avoid collisions and rotate only after successful writes") {
     ScratchDir scratch("unique-name");
 
     vlink::TriggerRecorder::Config config;
     config.file_type = vlink::TriggerRecorder::kVcap;
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+    SUBCASE("vdb") { config.file_type = vlink::TriggerRecorder::kVdb; }
+    SUBCASE("vcap") { config.file_type = vlink::TriggerRecorder::kVcap; }
+#endif
+    const std::string suffix = config.file_type == vlink::TriggerRecorder::kVcap ? ".vcap" : ".vdb";
+
     config.dump_dir = scratch.path;
     config.max_dump_file_count = 2;
     config.default_post_ms = 0;
@@ -632,6 +681,8 @@ TEST_SUITE("extension-TriggerRecorder") {
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     auto plugin = std::make_shared<RecordingTriggerPlugin>();
     recorder.bind_trigger_interface(plugin);
+    auto bag_plugin = std::make_shared<CountingBagPlugin>();
+    recorder.bind_bag_interface(bag_plugin);
     REQUIRE(recorder.async_run());
     REQUIRE(wait_until_ready(recorder));
 
@@ -643,17 +694,74 @@ TEST_SUITE("extension-TriggerRecorder") {
       REQUIRE(wait_until_idle(recorder));
     }
 
-    recorder.quit();
-    recorder.wait_for_quit();
+    bag_plugin->emit_invalid_tail = true;
+    params.name_hint = "failed";
+    std::string failed_path;
+    REQUIRE(recorder.dump(params, failed_path));
+    REQUIRE(wait_until_idle(recorder));
+    REQUIRE_EQ(plugin->failed.load(), 1);
+    CHECK_EQ(plugin->last_result.error, "writer persistence failure");
+    CHECK_FALSE(std::filesystem::exists(failed_path));
+
     const auto& paths = plugin->finished_paths;
     REQUIRE_EQ(paths.size(), 3u);
-    CHECK(vlink::Helpers::has_endwith(paths[0], "front_camera_event.vcap"));
-    CHECK(vlink::Helpers::has_endwith(paths[1], "front_camera_event_1.vcap"));
+    CHECK(vlink::Helpers::has_endwith(paths[0], "front_camera_event" + suffix));
+    CHECK(vlink::Helpers::has_endwith(paths[1], "front_camera_event_1" + suffix));
     REQUIRE_EQ(plugin->rotated.size(), 1u);
     CHECK_EQ(std::filesystem::path(plugin->rotated.front()), std::filesystem::path(paths.front()));
     CHECK_FALSE(std::filesystem::exists(paths[0]));
     CHECK(std::filesystem::exists(paths[1]));
     CHECK(std::filesystem::exists(paths[2]));
+
+    bag_plugin->emit_invalid_tail = false;
+    REQUIRE(recorder.dump(params));
+    REQUIRE(wait_until_idle(recorder));
+    REQUIRE_EQ(paths.size(), 4u);
+    CHECK_EQ(paths.back(), failed_path);
+    CHECK_EQ(plugin->rotated.size(), 2u);
+    CHECK(std::filesystem::exists(paths[2]));
+    CHECK(std::filesystem::exists(paths[3]));
+
+    params.name_hint = "occupied";
+    auto occupied = recorder.invoke_task([&recorder, &params]() {
+      std::string path;
+
+      if (!recorder.dump(params, path)) {
+        return false;
+      }
+
+      std::ofstream file(path, std::ios::binary);
+      file << "keep";
+      return file.good();
+    });
+    REQUIRE(occupied.get());
+    REQUIRE(wait_until_idle(recorder));
+    REQUIRE_EQ(plugin->failed.load(), 2);
+    CHECK_EQ(std::filesystem::file_size(plugin->last_result.path), 4u);
+    CHECK_EQ(plugin->rotated.size(), 2u);
+
+    bag_plugin->register_callback([](const Frame&) {});
+    params.name_hint = "conflict";
+#ifndef _WIN32
+    std::filesystem::create_symlink("missing", scratch.path + "/conflict" + suffix);
+#endif
+    REQUIRE(recorder.dump(params, failed_path));
+    REQUIRE(wait_until_idle(recorder));
+#ifndef _WIN32
+    CHECK(vlink::Helpers::has_endwith(failed_path, "conflict_1" + suffix));
+#endif
+    REQUIRE_EQ(plugin->failed.load(), 3);
+    CHECK_FALSE(std::filesystem::exists(failed_path));
+
+    params.out_file = scratch.path + "/explicit" + suffix;
+    REQUIRE(recorder.dump(params));
+    REQUIRE(wait_until_idle(recorder));
+    REQUIRE_EQ(plugin->failed.load(), 4);
+    CHECK(std::filesystem::exists(params.out_file));
+    CHECK_EQ(plugin->rotated.size(), 2u);
+
+    recorder.quit();
+    recorder.wait_for_quit();
   }
 
   TEST_CASE("mixed Event and Field trigger dumps preserve actions and payloads during playback") {
@@ -678,6 +786,7 @@ TEST_SUITE("extension-TriggerRecorder") {
       config.default_post_ms = 0;
       config.enable_compress = false;
       config.whitelist = {event_url, field_url, empty_url};
+      config.file_type = vlink::TriggerRecorder::kVcap;
       config.url_overrides[empty_url].only_back = true;
 
       std::unordered_map<std::string, vlink::TriggerRecorder::CaptureInfo> captures;
@@ -711,6 +820,16 @@ TEST_SUITE("extension-TriggerRecorder") {
         std::this_thread::sleep_for(5ms);
         REQUIRE(event_pub.publish(event_payload));
         std::this_thread::sleep_for(5ms);
+      }
+
+      if (suffix == ".vcap") {
+        bag_plugin->throw_on_write = true;
+        REQUIRE(recorder.dump(params, path));
+        REQUIRE(wait_until_idle(recorder));
+        CHECK_EQ(plugin->failed.load(), 1);
+        CHECK_EQ(plugin->finished.load(), 0);
+        CHECK_FALSE(std::filesystem::exists(path));
+        bag_plugin->throw_on_write = false;
       }
 
       params.out_file = scratch.path + "/mixed" + std::string(suffix);

@@ -268,7 +268,7 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, C
     uint64_t suffix = 1;
     std::error_code ec;
 
-    while (std::filesystem::exists(to_fs_path(job->path), ec)) {
+    while (std::filesystem::exists(std::filesystem::symlink_status(to_fs_path(job->path), ec))) {
       job->path = impl_->config.dump_dir + "/" + base + "_" + std::to_string(suffix++) + file_suffix;
     }
   }
@@ -1089,61 +1089,6 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     trigger_plugin->on_trigger(context);
   }
 
-  if (params.out_file.empty() && impl_->config.max_dump_file_count > 0) {
-    const auto file_extension = to_fs_path(path).extension();
-    const auto dump_dir_path = to_fs_path(impl_->config.dump_dir);
-    std::vector<std::string> removed;
-    std::error_code ec;
-    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> files;
-    std::filesystem::directory_iterator iter(dump_dir_path, ec);
-
-    if (!ec) {
-      for (const std::filesystem::directory_iterator end; iter != end; iter.increment(ec)) {
-        std::error_code type_ec;
-
-        if (iter->is_regular_file(type_ec) && iter->path().extension() == file_extension) {
-          std::error_code time_ec;
-          files.emplace_back(iter->path(), std::filesystem::last_write_time(*iter, time_ec));
-        }
-      }
-
-      std::vector<size_t> order(files.size());
-      std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
-
-      if (order.size() > 1U) {
-        std::sort(order.begin(), order.end(), [&files](size_t left, size_t right) {
-          if (files[left].second != files[right].second) {
-            return files[left].second < files[right].second;
-          }
-
-          return files[left].first < files[right].first;
-        });
-      }
-
-      const auto max_count = static_cast<size_t>(impl_->config.max_dump_file_count);
-      const size_t remove_count = files.size() >= max_count ? files.size() - max_count + 1 : 0;
-
-      if (trigger_plugin && remove_count > 0U) {
-        removed.reserve(remove_count);
-      }
-
-      for (size_t index = 0; index < remove_count; ++index) {
-        std::error_code remove_error;
-        const auto& target_path = files[order[index]].first;
-
-        if (std::filesystem::remove(target_path, remove_error) && trigger_plugin) {
-          removed.push_back(Helpers::path_to_string(target_path));
-        }
-      }
-    }
-
-    if (trigger_plugin) {
-      for (const auto& removed_path : removed) {
-        trigger_plugin->on_file_rotated(removed_path);
-      }
-    }
-  }
-
   BagWriter::Config writer_config;
   writer_config.compress = impl_->config.enable_compress ? BagWriter::kCompressAuto : BagWriter::kCompressNone;
   writer_config.enable_chunk_crc = impl_->config.enable_chunk_crc;
@@ -1154,13 +1099,44 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   const int64_t start_timestamp = (simulated ? min_capture : job.wall_trigger_us - (trigger_ts - min_capture)) / 1000;
   writer_config.start_timestamp = start_timestamp == 0 ? BagWriter::Config::kEpochStart : start_timestamp;
 
+  const bool auto_named = params.out_file.empty();
+  const auto output_path = auto_named ? to_fs_path(path) : std::filesystem::path{};
+
+  if (auto_named) {
+    std::error_code ec;
+
+    if VUNLIKELY (std::filesystem::symlink_status(output_path, ec).type() != std::filesystem::file_type::not_found) {
+      notify_dump_failed(job, "generated dump path is no longer available");
+      return;
+    }
+  }
+
   std::shared_ptr<BagWriter> writer;
+  auto fail_write = [this, &job, &writer, auto_named, &output_path](std::string_view error) {
+    const bool remove_output = writer && auto_named;
+    writer.reset();
+
+    if (remove_output) {
+      std::error_code ec;
+      std::filesystem::remove(output_path, ec);
+
+      if (ec) {
+        VLOG_W("TriggerRecorder: failed to remove incomplete dump ", job.path, ": ", ec.message());
+      }
+    }
+
+    notify_dump_failed(job, error);
+  };
 
   try {
     writer = BagWriter::create(path, writer_config);
+
+    if (writer && impl_->bag_plugin) {
+      writer->bind_bag_interface(impl_->bag_plugin);
+    }
   } catch (const std::exception& e) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    notify_dump_failed(job, e.what());
+    fail_write(e.what());
     return;
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
@@ -1170,10 +1146,6 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     notify_dump_failed(job, "unsupported bag suffix");
     return;
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-  }
-
-  if (impl_->bag_plugin) {
-    writer->bind_bag_interface(impl_->bag_plugin);
   }
 
   for (const auto& info : losses) {
@@ -1245,10 +1217,14 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     frame.action_type = source->getter_semantics ? ActionType::kGet : ActionType::kSubscribe;
     frame.data = Bytes::shallow_copy(item.payload->data(), item.payload->size());
 
-    if VUNLIKELY (writer->push(frame) < 0) {
-      frame.data.clear();
-      item.payload.reset();
+    try {
+      persistence_failed = writer->push(frame) < 0;
+    } catch (const std::exception& e) {
+      VLOG_E("TriggerRecorder: failed to write frame: ", e.what());
       persistence_failed = true;
+    }
+
+    if VUNLIKELY (persistence_failed) {
       break;
     }
 
@@ -1296,13 +1272,68 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   writer->close();
   impl_->writing.store(false, std::memory_order_release);
 
-  const bool writer_failed = writer->fail();
+  if VUNLIKELY (persistence_failed || writer->fail()) {
+    fail_write("writer persistence failure");
+    return;
+  }
 
   writer.reset();
 
-  if VUNLIKELY (persistence_failed || writer_failed) {
-    notify_dump_failed(job, "writer persistence failure");
-    return;
+  if (auto_named && impl_->config.max_dump_file_count > 0) {
+    const auto file_extension = output_path.extension();
+    const auto file_name = output_path.filename();
+    const auto dump_dir_path = to_fs_path(impl_->config.dump_dir);
+    std::vector<std::string> removed;
+    std::error_code ec;
+    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> files;
+    std::filesystem::directory_iterator iter(dump_dir_path, ec);
+
+    if (!ec) {
+      for (const std::filesystem::directory_iterator end; iter != end; iter.increment(ec)) {
+        std::error_code type_ec;
+
+        if (iter->path().filename() != file_name && iter->path().extension() == file_extension &&
+            iter->is_regular_file(type_ec)) {
+          std::error_code time_ec;
+          files.emplace_back(iter->path(), std::filesystem::last_write_time(*iter, time_ec));
+        }
+      }
+
+      std::vector<size_t> order(files.size());
+      std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
+
+      if (order.size() > 1U) {
+        std::sort(order.begin(), order.end(), [&files](size_t left, size_t right) {
+          if (files[left].second != files[right].second) {
+            return files[left].second < files[right].second;
+          }
+
+          return files[left].first < files[right].first;
+        });
+      }
+
+      const auto max_count = static_cast<size_t>(impl_->config.max_dump_file_count);
+      const size_t remove_count = files.size() >= max_count ? files.size() - max_count + 1 : 0;
+
+      if (trigger_plugin && remove_count > 0U) {
+        removed.reserve(remove_count);
+      }
+
+      for (size_t index = 0; index < remove_count; ++index) {
+        std::error_code remove_error;
+        const auto& target_path = files[order[index]].first;
+
+        if (std::filesystem::remove(target_path, remove_error) && trigger_plugin) {
+          removed.push_back(Helpers::path_to_string(target_path));
+        }
+      }
+    }
+
+    if (trigger_plugin) {
+      for (const auto& removed_path : removed) {
+        trigger_plugin->on_file_rotated(removed_path);
+      }
+    }
   }
 
   if (trigger_plugin) {

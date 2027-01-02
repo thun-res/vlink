@@ -591,12 +591,13 @@ int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
 bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
 #ifdef VLINK_ENABLE_SQLITE
   const auto split_file_count = impl_->split_file_list.size();
+  std::filesystem::path file_path;
 
   try {
 #ifdef _WIN32
-    std::filesystem::path file_path(Helpers::string_to_wstring(path));
+    file_path = Helpers::string_to_wstring(path);
 #else
-    std::filesystem::path file_path(path);
+    file_path = path;
 #endif
 
     impl_->split_file_list.emplace_back(Helpers::path_to_string(file_path.filename()));
@@ -677,13 +678,22 @@ bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
   };
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-  auto fail_open = [this, &free_err_msg, &close_db, split_file_count, fatal_on_error](const std::string& msg) -> bool {
+  // open db
+  ret = ::sqlite3_open_v2(path.c_str(), &impl_->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+
+  auto fail_open = [this, &free_err_msg, &close_db, split_file_count, fatal_on_error, &file_path,
+                    opened = ret == SQLITE_OK](const std::string& msg) -> bool {
     // LCOV_EXCL_START GCOVR_EXCL_START
     free_err_msg();
     close_db();
     impl_->split_file_list.resize(split_file_count);
 
     if (fatal_on_error) {
+      if (opened) {
+        std::error_code remove_ec;
+        std::filesystem::remove(file_path, remove_ec);
+      }
+
       VLOG_F(msg);
     } else {
       VLOG_E(msg);
@@ -692,9 +702,6 @@ bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
     return false;
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   };
-
-  // open db
-  ret = ::sqlite3_open_v2(path.c_str(), &impl_->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
 
   if VUNLIKELY (ret != SQLITE_OK) {
     return fail_open("Failed to open database [" + path + "].");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
