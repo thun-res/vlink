@@ -27,6 +27,8 @@
 #include <exception>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <utility>
 
 #include "./base/condition_variable.h"
 #include "./base/logger.h"
@@ -37,36 +39,54 @@ namespace vlink {
 struct BagPluginInterface::Binding final {
   Binding(Callback&& callback, const std::shared_ptr<Gate>& gate) : callback(std::move(callback)), gate(gate) {}
 
-  void close() {
-    if (!gate) {
-      return;
-    }
-
-    std::unique_lock lock(gate->mtx);
-    closed = true;
-
+  bool in_callback() const {
     for (auto* call = Gate::Call::current_; call; call = call->previous) {
       if (call->binding.gate == gate) {
-        return;
+        return true;
       }
     }
 
-    gate->cv.wait(lock, [this] { return active == 0; });
+    return false;
+  }
+
+  void close() {
+    std::unique_lock lock(gate->mtx);
+    closed = true;
+
+    if (!in_callback()) {
+      gate->cv.wait(lock, [this]() { return active == 0; });
+    }
   }
 
   Callback callback;
   std::shared_ptr<Gate> gate;
   size_t active{0};
   bool closed{false};
-  std::atomic_bool flushing{false};
+  std::atomic<std::thread::id> flush_thread{std::thread::id{}};
 };
 
 // BagPluginInterface
 BagPluginInterface::BagPluginInterface() = default;
 
+void BagPluginInterface::bind_direction(Direction direction) {
+  std::lock_guard lock(binding_mtx_);
+
+  if (!host_binding_.expired()) {
+    throw std::runtime_error("Bag plugin is already bound to a reader or writer.");
+  }
+
+  direction_.store(direction, std::memory_order_relaxed);
+}
+
 void BagPluginInterface::register_callback(Callback&& callback) {
-  BindingPtr previous;
-  replace_callback(std::move(callback), previous);
+  auto next = callback ? std::make_shared<Binding>(std::move(callback), nullptr) : nullptr;
+  std::lock_guard lock(binding_mtx_);
+
+  if (!host_binding_.expired()) {
+    throw std::runtime_error("Bag plugin is already bound to a reader or writer.");
+  }
+
+  binding_.swap(next);
 }
 
 void BagPluginInterface::do_callback(const Frame& frame) {
@@ -129,11 +149,19 @@ BagPluginInterface::Gate::Call::~Call() {
 void BagPluginInterface::Gate::Call::enter_output_callback() { current_->in_output_callback = true; }
 
 // Gate
-std::unique_lock<std::recursive_mutex> BagPluginInterface::Gate::lock_binding() {
+std::unique_lock<std::recursive_mutex> BagPluginInterface::Gate::lock_binding(const Binding* binding) {
   std::unique_lock lock(binding_mtx, std::try_to_lock);
 
   if (!lock) {
     throw std::runtime_error("Bag plugin binding is being changed by another thread.");
+  }
+
+  if (binding) {
+    const auto flush_thread = binding->flush_thread.load(std::memory_order_acquire);
+
+    if (flush_thread != std::thread::id() && flush_thread != std::this_thread::get_id() && !binding->in_callback()) {
+      throw std::runtime_error("Bag plugin is being flushed by another thread.");
+    }
   }
 
   return lock;
@@ -154,17 +182,34 @@ void BagPluginInterface::Gate::close() {
 }
 
 // BagPluginInterface
-BagPluginInterface::BindingPtr BagPluginInterface::replace_callback(Callback&& callback, BindingPtr& previous,
-                                                                    const std::shared_ptr<Gate>& gate) {
-  auto next = callback ? std::make_shared<Binding>(std::move(callback), gate) : nullptr;
-  auto displaced = next;
+BagPluginInterface::BindingPtr BagPluginInterface::prepare_binding(const std::shared_ptr<Gate>& gate) {
+  auto next = std::make_shared<Binding>(Callback{}, gate);
+  std::lock_guard lock(binding_mtx_);
+  const auto host = host_binding_.lock();
 
-  {
-    std::lock_guard lock(binding_mtx_);
-    binding_.swap(displaced);
+  if ((binding_ && binding_->gate != gate) || (host && host->gate != gate)) {
+    throw std::runtime_error("Bag plugin already has a different binding.");
   }
 
-  previous = std::move(displaced);
+  if (host && host->flush_thread.load(std::memory_order_relaxed) != std::thread::id{}) {
+    throw std::runtime_error("Cannot rebind a bag plugin during flush.");
+  }
+
+  if (!binding_) {
+    host_binding_ = next;
+  }
+
+  return next;
+}
+
+BagPluginInterface::BindingPtr BagPluginInterface::replace_callback(Callback&& callback, const BindingPtr& next,
+                                                                    Direction direction) {
+  next->callback = std::move(callback);
+  std::lock_guard lock(binding_mtx_);
+
+  direction_.store(direction, std::memory_order_relaxed);
+  binding_ = next;
+  host_binding_ = next;
   return next;
 }
 
@@ -173,29 +218,52 @@ void BagPluginInterface::retire_callback(const BindingPtr& binding) {
     return;
   }
 
-  {
-    std::lock_guard lock(binding_mtx_);
-    if (binding_ == binding) {
-      binding_.reset();
+  binding->close();
+
+  std::lock_guard lock(binding_mtx_);
+
+  if (binding_ == binding) {
+    binding_.reset();
+
+    if (binding->flush_thread.load(std::memory_order_relaxed) == std::thread::id{}) {
+      host_binding_.reset();
     }
   }
-
-  binding->close();
 }
 
 void BagPluginInterface::flush_binding(const BindingPtr& binding) {
-  if (binding->flushing.exchange(true, std::memory_order_acq_rel)) {
-    return;
+  {
+    std::unique_lock gate_lock(binding->gate->binding_mtx, std::try_to_lock);
+
+    if (!gate_lock || binding->flush_thread.load(std::memory_order_acquire) != std::thread::id{}) {
+      return;
+    }
+
+    std::lock_guard lock(binding_mtx_);
+
+    if (binding_ != binding) {
+      return;
+    }
+
+    binding->flush_thread.store(std::this_thread::get_id(), std::memory_order_release);
   }
 
-  try {
-    flush();
-  } catch (...) {
-    binding->flushing.store(false, std::memory_order_release);
-    throw;
-  }
+  struct FlushGuard final {
+    BagPluginInterface& plugin;
+    const BindingPtr& binding;
 
-  binding->flushing.store(false, std::memory_order_release);
+    ~FlushGuard() {
+      std::lock_guard lock(plugin.binding_mtx_);
+      binding->flush_thread.store(std::thread::id{}, std::memory_order_release);
+
+      if (!plugin.binding_ && plugin.host_binding_.lock() == binding) {
+        plugin.host_binding_.reset();
+      }
+    }
+  };
+
+  FlushGuard guard{*this, binding};
+  flush();
 }
 
 void BagPluginInterface::flush_before_destroy(const BindingPtr& binding) {

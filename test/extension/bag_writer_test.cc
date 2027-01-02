@@ -1371,14 +1371,44 @@ TEST_SUITE("extension-BagWriter") {
     }
   }
 
-  TEST_CASE("bind_bag_interface marks the plugin as write direction") {
+  TEST_CASE("a plugin belongs to one writer until detached") {
     StubBagWriter writer;
+    StubBagWriter other;
     auto plugin = std::make_shared<RewriteWritePlugin>();
+    plugin->register_callback([](const Frame&) {});
+    CHECK_THROWS_AS(writer.bind_bag_interface(plugin), std::runtime_error);
+    plugin->register_callback({});
     writer.bind_bag_interface(plugin);
     CHECK_EQ(plugin->get_direction(), BagPluginInterface::Direction::kWrite);
+    other.bind_bag_interface(std::make_shared<DropWritePlugin>());
+    CHECK_THROWS_AS(other.bind_bag_interface(plugin), std::runtime_error);
+    CHECK_THROWS_AS(plugin->register_callback({}), std::runtime_error);
+    CHECK_THROWS_AS(plugin->bind_direction(BagPluginInterface::kRead), std::runtime_error);
+
+    const auto frame = write_frame("dds://raw", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 100);
+    writer.push(frame);
+    other.push(frame);
+    CHECK_EQ(writer.record_count, 1);
+    CHECK_EQ(other.record_count, 0);
+
+    plugin->on_flush = [&] {
+      writer.clear_bag_interface();
+      CHECK_THROWS_AS(writer.bind_bag_interface(plugin), std::runtime_error);
+      CHECK_THROWS_AS(other.bind_bag_interface(plugin), std::runtime_error);
+    };
+    writer.clear_bag_interface();
+    other.bind_bag_interface(plugin);
+    other.push(frame);
+    CHECK_EQ(other.record_count, 1);
+
+    std::shared_ptr<BagPluginInterface> next = std::make_shared<DropWritePlugin>();
+    plugin->on_flush = [&] { next.reset(); };
+    other.bind_bag_interface(next);
+    other.push(frame);
+    CHECK_EQ(other.record_count, 1);
   }
 
-  TEST_CASE("a second writer clear is rejected while the first flush is running") {
+  TEST_CASE("writer replacement reserves the new plugin while flushing the old one") {
     StubBagWriter writer;
     auto plugin = std::make_shared<RewriteWritePlugin>();
     std::promise<void> flushing;
@@ -1390,11 +1420,14 @@ TEST_SUITE("extension-BagWriter") {
     };
     writer.bind_bag_interface(plugin);
 
-    auto clear = std::async(std::launch::async, [&] { writer.clear_bag_interface(); });
+    StubBagWriter other;
+    auto next = std::make_shared<RewriteWritePlugin>();
+    auto replace = std::async(std::launch::async, [&] { writer.bind_bag_interface(next); });
     REQUIRE(flushing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     CHECK_THROWS_AS(writer.clear_bag_interface(), std::runtime_error);
+    CHECK_THROWS_AS(other.bind_bag_interface(next), std::runtime_error);
     resume.set_value();
-    clear.get();
+    replace.get();
   }
 
   TEST_CASE("synchronous recording can clear its plugin from the record callback") {

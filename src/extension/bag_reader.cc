@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -405,7 +406,12 @@ void BagReader::flush_plugin() {
   }
 
   if (plugin_interface && binding) {
-    plugin_interface->flush_binding(binding);
+    try {
+      plugin_interface->flush_binding(binding);
+    } catch (const std::exception& e) {
+      set_read_fail(true);
+      VLOG_E("BagReader: Failed to flush bag plugin: ", e.what());
+    }
   }
 }
 
@@ -415,6 +421,7 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
   std::unique_lock<std::recursive_mutex> binding_lock;
   std::shared_ptr<BagPluginInterface> old_plugin;
   BagPluginInterface::BindingPtr old_binding;
+  BagPluginInterface::BindingPtr next_binding;
   uint64_t generation;
 
   {
@@ -429,7 +436,12 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
     }
 
     gate = impl_->gate;
-    binding_lock = gate->lock_binding();
+    binding_lock = gate->lock_binding(impl_->binding.get());
+
+    if (bag_interface) {
+      next_binding = bag_interface->prepare_binding(gate);
+    }
+
     generation = ++gate->generation;
     old_plugin = impl_->plugin_interface;
     old_binding = impl_->binding;
@@ -440,7 +452,6 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
     old_plugin->retire_callback(old_binding);
   }
 
-  BagPluginInterface::BindingPtr previous;
   std::vector<Info::UrlMeta> metas;
 
   {
@@ -479,7 +490,6 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
       metas = raw_url_metas;
     }
 
-    bag_interface->bind_direction(BagPluginInterface::Direction::kRead);
     impl_->binding = bag_interface->replace_callback(
         [this](const Frame& frame) {
           Frame out;
@@ -510,7 +520,7 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
           BagPluginInterface::Gate::Call::enter_output_callback();
           (*output_callback)(out);
         },
-        previous, impl_->gate);
+        next_binding, BagPluginInterface::Direction::kRead);
     impl_->plugin_interface = bag_interface;
   }
 

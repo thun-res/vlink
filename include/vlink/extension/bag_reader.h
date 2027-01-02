@@ -287,6 +287,8 @@ class VLINK_EXPORT BagReader : public MessageLoop {
    * the user @c OutputCallback.
    *
    * @param bag_interface Plugin interface instance, or @c nullptr to detach the current binding.
+   * @throw std::runtime_error If the plugin has another host or standalone sink, or another thread
+   *        is changing or draining this binding.
    *
    * @see clear_bag_interface() for the named equivalent of passing @c nullptr.
    */
@@ -396,7 +398,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   [[nodiscard]] bool eof() const noexcept;
 
   /**
-   * @brief Returns whether the last cursor or playback operation failed (open or backend read error).
+   * @brief Returns whether opening, reading or draining a playback plugin failed.
    *
    * @details
    * Playback failure is reset at the beginning of the next @c play() session; cursor failure is

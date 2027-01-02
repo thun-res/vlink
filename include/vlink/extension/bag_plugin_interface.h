@@ -58,8 +58,8 @@
  *
  * | Hook                | Dir   | Purpose                                                       |
  * | ------------------- | ----- | ------------------------------------------------------------- |
- * | bind_direction()    | both  | At bind time: stored, observable via get_direction()          |
- * | register_callback() | both  | At bind time: store the forwarding sink                       |
+ * | bind_direction()    | both  | Standalone use: set the direction                             |
+ * | register_callback() | both  | Standalone use: store the forwarding sink                     |
  * | convert_url_meta()  | read  | Once per URL at open: true = keep, false = drop               |
  * | on_reset()          | read  | Before a playback session: discard retained session state     |
  * | on_read()           | read  | Every replayed frame: re-emit via do_callback()               |
@@ -73,17 +73,18 @@
  * Lifecycle:
  *
  * @verbatim
- *   read  : load .so -> bind_direction(kRead) -> register_callback -> convert_url_meta (per URL)
+ *   read  : load .so -> reader.bind_bag_interface -> convert_url_meta (per URL)
  *                    -> on_reset -> [on_read -> do_callback -> user] (per frame) -> flush
- *   write : load .so -> bind_direction(kWrite) -> register_callback
+ *   write : load .so -> writer.bind_bag_interface
  *                    -> on_write (per frame) -> do_callback -> writer persists
  * @endverbatim
  *
  * A read pass calls @c flush() only after natural completion.  If the reader observes @c stop() or
  * @c jump() before the boundary drain begins, it skips @c flush(); the next top-level session calls
  * @c on_reset() to discard that retained tail.
- * Stop producing or reading frames before replacing a plugin.  If another thread is already changing
- * the same host's binding, @c bind_bag_interface() and @c clear_bag_interface() throw @c std::runtime_error.
+ * Stop producing or reading frames before replacing a plugin.  Detach an instance before binding it to
+ * another reader or writer.  Clear any standalone sink first.  Conflicting bindings, rebinding an
+ * instance during its flush and concurrent binding changes on the same host raise @c std::runtime_error.
  *
  * @par Read-side example (rename a topic on replay)
  * @code
@@ -133,6 +134,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -151,8 +153,7 @@ namespace vlink {
  *
  * @details
  * The host binds an instance through @c BagReader::bind_bag_interface() or
- * @c BagWriter::bind_bag_interface().  At bind time the host calls @c bind_direction() to
- * record which side the plugin serves and @c register_callback() to supply the forwarding sink.  The frame
+ * @c BagWriter::bind_bag_interface().  The host sets the direction and forwarding sink together.  The frame
  * hooks @c on_read() and @c on_write() are pure and must both be defined; @c convert_url_meta(), @c on_reset(),
  * and @c flush() carry defaults.  Implementations are expected to be thread-compatible with the host's loop thread.
  */
@@ -187,12 +188,12 @@ class BagPluginInterface {
    * @brief Records the binding direction so the plugin can branch on read vs write.
    *
    * @details
-   * Invoked by the host at attach time before any other hook.  The value is observable from
-   * the hooks through @c get_direction().
+   * For standalone use.  Readers and writers set the direction when attaching the plugin.
    *
    * @param direction Side the plugin is being bound to.
+   * @throw std::runtime_error If a reader or writer owns the binding.
    */
-  void bind_direction(Direction direction);
+  VLINK_EXPORT void bind_direction(Direction direction);
 
   /**
    * @brief Returns the side this plugin is currently bound to.
@@ -205,13 +206,10 @@ class BagPluginInterface {
    * @brief Stores the forwarding sink used by @c do_callback().
    *
    * @details
-   * Invoked by the host's @c bind_bag_interface() at attach time.  The plugin invokes @p callback
-   * from @c do_callback() to deliver a frame downstream -- toward the user's
-   * playback callback on the read side, or toward persistence on the write side.  Cleared (with an
-   * empty callable) on rebind and at host teardown, so a plugin-owned worker thread cannot reach a
-   * destroyed host.
+   * For standalone use.  A reader or writer installs and clears its own sink at bind and detach time.
    *
    * @param callback Sink that forwards a frame downstream.
+   * @throw std::runtime_error If a reader or writer owns the binding.
    */
   VLINK_EXPORT void register_callback(Callback&& callback);
 
@@ -304,7 +302,8 @@ class BagPluginInterface {
    * of dropped and cannot leak into the next playback pass.  The default implementation is a no-op (a
    * synchronous plugin holds nothing back).  Detaching from outside the plugin's output waits for
    * in-flight deliveries.  When a delivery detaches its own binding, calls already in progress can
-   * finish, and subsequent emits are ignored.
+   * finish, and subsequent emits are ignored.  Report flush failures with exceptions derived
+   * from @c std::exception.
    */
   virtual void flush();
 
@@ -320,7 +319,7 @@ class BagPluginInterface {
   VLINK_EXPORT void do_callback(const Frame& frame);
 
  protected:
-  Direction direction_{Direction::kRead};
+  std::atomic<Direction> direction_{Direction::kRead};
 
  private:
   friend class BagReader;
@@ -340,7 +339,7 @@ class BagPluginInterface {
       static thread_local Call* current_;
     };
 
-    std::unique_lock<std::recursive_mutex> lock_binding();
+    std::unique_lock<std::recursive_mutex> lock_binding(const Binding* binding);
     void close();
     std::recursive_mutex binding_mtx;
     uint64_t generation{0};
@@ -352,13 +351,15 @@ class BagPluginInterface {
 
   using BindingPtr = std::shared_ptr<Binding>;
 
-  BindingPtr replace_callback(Callback&& callback, BindingPtr& previous, const std::shared_ptr<Gate>& gate = {});
+  BindingPtr prepare_binding(const std::shared_ptr<Gate>& gate);
+  BindingPtr replace_callback(Callback&& callback, const BindingPtr& next, Direction direction);
   void retire_callback(const BindingPtr& binding);
   void flush_binding(const BindingPtr& binding);
   void flush_before_destroy(const BindingPtr& binding);
 
   std::mutex binding_mtx_;
   BindingPtr binding_;
+  std::weak_ptr<Binding> host_binding_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(BagPluginInterface)
 };
@@ -367,9 +368,9 @@ class BagPluginInterface {
 /// Details
 ////////////////////////////////////////////////////////////////
 
-inline void BagPluginInterface::bind_direction(Direction direction) { direction_ = direction; }
-
-inline BagPluginInterface::Direction BagPluginInterface::get_direction() const { return direction_; }
+inline BagPluginInterface::Direction BagPluginInterface::get_direction() const {
+  return direction_.load(std::memory_order_relaxed);
+}
 
 inline bool BagPluginInterface::convert_url_meta(std::string& url, std::string& ser_type,
                                                  SchemaType& schema_type) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

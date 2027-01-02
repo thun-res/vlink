@@ -224,10 +224,12 @@ BagWriter::~BagWriter() {
 }
 
 void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) {
+  auto next_plugin = bag_interface;
   std::shared_ptr<BagPluginInterface::Gate> gate;
   std::unique_lock<std::recursive_mutex> binding_lock;
   std::shared_ptr<BagPluginInterface> old_plugin;
   BagPluginInterface::BindingPtr old_binding;
+  BagPluginInterface::BindingPtr next_binding;
   uint64_t generation;
 
   {
@@ -242,13 +244,20 @@ void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& ba
     }
 
     gate = impl_->gate;
-    binding_lock = gate->lock_binding();
+    binding_lock = gate->lock_binding(impl_->binding.get());
+
+    if (next_plugin) {
+      next_binding = next_plugin->prepare_binding(gate);
+    }
+
     generation = ++gate->generation;
     old_plugin = impl_->plugin_interface;
     old_binding = impl_->binding;
   }
 
-  if (old_plugin && old_plugin != bag_interface) {
+  const bool rebind = old_plugin == next_plugin;
+
+  if (old_plugin && !rebind) {
     try {
       old_plugin->flush_binding(old_binding);
     } catch (...) {
@@ -271,8 +280,6 @@ void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& ba
     old_plugin->retire_callback(old_binding);
   }
 
-  BagPluginInterface::BindingPtr previous;
-
   {
     std::lock_guard gate_lock(gate->mtx);
 
@@ -286,15 +293,14 @@ void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& ba
       return;
     }
 
-    if (!bag_interface) {
+    if (!next_plugin) {
       impl_->binding.reset();
       impl_->plugin_interface.reset();
       impl_->has_plugin.store(false, std::memory_order_release);
       return;
     }
 
-    bag_interface->bind_direction(BagPluginInterface::Direction::kWrite);
-    impl_->binding = bag_interface->replace_callback(
+    impl_->binding = next_plugin->replace_callback(
         [this](const Frame& frame) {
           const bool active = impl_->active_thread_id.load(std::memory_order_acquire) == Utils::get_native_thread_id();
 
@@ -320,12 +326,12 @@ void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& ba
             set_fail();
           }
         },
-        previous, impl_->gate);
-    impl_->plugin_interface = bag_interface;
+        next_binding, BagPluginInterface::Direction::kWrite);
+    impl_->plugin_interface = std::move(next_plugin);
     impl_->has_plugin.store(true, std::memory_order_release);
   }
 
-  if (old_plugin == bag_interface) {
+  if (rebind) {
     old_plugin->retire_callback(old_binding);
   }
 }
@@ -719,17 +725,23 @@ int64_t BagWriter::push_impl(FrameT&& frame) {
 
   std::lock_guard active_lock(impl_->active_write_mtx);
 
+  struct ActiveWriteGuard final {
+    Impl& impl;
+
+    ~ActiveWriteGuard() {
+      impl.active_thread_id.store(0, std::memory_order_release);
+      impl.active_origin_url.clear();
+      impl.active_record_result = 0;
+    }
+  };
+
+  ActiveWriteGuard guard{*impl_};
   impl_->active_origin_url = effective->url;
   impl_->active_record_result = target_timestamp;
   impl_->active_thread_id.store(Utils::get_native_thread_id(), std::memory_order_release);
   plugin_interface->on_write(*effective);
 
-  impl_->active_thread_id.store(0, std::memory_order_release);
-  const int64_t result = impl_->active_record_result < 0 ? impl_->active_record_result : target_timestamp;
-  impl_->active_origin_url.clear();
-  impl_->active_record_result = 0;
-
-  return result;
+  return impl_->active_record_result < 0 ? impl_->active_record_result : target_timestamp;
 }
 
 void BagWriter::learn_recorded_url(const std::string& origin_url, const std::string& recorded_url) {

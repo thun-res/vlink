@@ -289,11 +289,12 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
    * The plugin's @c on_write() hook runs for every frame before it is persisted; it re-emits each
    * frame through @c do_callback(), and may transcode, drop, fan out, or buffer and reorder frames by
    * their true data-plane time (a sliding-window reorder) before they reach the bag.  The writer
-   * supplies the record sink via @c BagPluginInterface::register_callback() and binds the plugin with
-   * @c BagPluginInterface::Direction::kWrite.  Passing @c nullptr detaches and clears the previous
-   * plugin's sink.
+   * supplies the record sink and sets @c BagPluginInterface::Direction::kWrite.  Passing @c nullptr
+   * detaches and clears the previous plugin's sink.
    *
    * @param bag_interface Plugin interface instance, or @c nullptr to detach the current binding.
+   * @throw std::runtime_error If the plugin has another host or standalone sink, or another thread
+   *        is changing or draining this binding.
    *
    * @see clear_bag_interface() for the named equivalent of passing @c nullptr.
    */
@@ -304,8 +305,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
    *
    * @details
    * Convenience wrapper equivalent to @c bind_bag_interface(nullptr): flushes the bound plugin's
-   * pending frames, clears its record sink and drops the binding.  Safe to call when no plugin is
-   * bound (in which case it is a no-op).
+   * pending frames, clears its record sink and drops the binding.  If flushing throws, the old
+   * binding is still removed and the exception propagates.  A no-op when no plugin is bound.
    */
   virtual void clear_bag_interface();
 

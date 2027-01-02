@@ -999,7 +999,9 @@ void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
   verify_callback_completes([reader = std::move(reader), plugin, event]() mutable {
     reader->bind_bag_interface(plugin);
     reader->register_output_callback([&](const Frame&) { reader.reset(); });
-    plugin->on_flush = [ptr = plugin.get(), event] { ptr->do_callback(event); };
+    plugin->on_flush = [ptr = plugin.get(), event]() {
+      std::async(std::launch::async, [ptr, &event]() { ptr->do_callback(event); }).get();
+    };
     reader->clear_bag_interface();
     return !reader;
   });
@@ -2788,6 +2790,54 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(call_count, 1);
   }
 
+  TEST_CASE("a plugin detached inside its output can be reused before the callback returns") {
+    StubBagReader reader;
+    StubBagReader other;
+    auto plugin = std::make_shared<CoverageReaderPlugin>();
+    int outputs = 0;
+    other.register_output_callback([&](const Frame&) { ++outputs; });
+    reader.register_output_callback([&](const Frame&) {
+      reader.clear_bag_interface();
+      plugin->bind_direction(BagPluginInterface::kWrite);
+      other.bind_bag_interface(plugin);
+    });
+    reader.bind_bag_interface(plugin);
+
+    const auto frame = read_frame(1, "intra://event", ActionType::kPublish, {});
+    plugin->do_callback(frame);
+    CHECK_EQ(plugin->get_direction(), BagPluginInterface::kRead);
+    plugin->do_callback(frame);
+    CHECK_EQ(outputs, 1);
+  }
+
+  TEST_CASE("a concurrent binding change cannot cut off a playback flush") {
+    StubBagReader reader;
+    auto plugin = std::make_shared<CoverageReaderPlugin>();
+    std::promise<void> flushing;
+    std::promise<void> resume;
+    auto release = resume.get_future();
+    int outputs = 0;
+    reader.register_output_callback([&](const Frame&) { ++outputs; });
+    plugin->on_flush = [&] {
+      flushing.set_value();
+      release.wait_for(std::chrono::seconds(3));
+      plugin->do_callback(read_frame(1, "intra://event", ActionType::kPublish, {}));
+    };
+    reader.bind_bag_interface(plugin);
+
+    auto drain = std::async(std::launch::async, [&] { reader.flush_plugin(); });
+    REQUIRE(flushing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK_THROWS_AS(reader.clear_bag_interface(), std::runtime_error);
+    CHECK_THROWS_AS(reader.bind_bag_interface(plugin), std::runtime_error);
+    resume.set_value();
+    drain.get();
+
+    CHECK_EQ(outputs, 1);
+    CHECK_FALSE(reader.fail());
+    plugin->on_flush = nullptr;
+    reader.clear_bag_interface();
+  }
+
   TEST_CASE("reader output can rebind and clear while another output awaits it") {
     verify_callback_completes([] {
       StubBagReader reader;
@@ -2856,11 +2906,13 @@ TEST_SUITE("extension-BagReader") {
         return false;
       }
 
-      auto clear = std::async(std::launch::async, [&] { reader.clear_bag_interface(); });
+      auto clear = std::async(std::launch::async, [&]() { reader.clear_bag_interface(); });
       const bool started = flushing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
       bool rejected = false;
 
       if (started) {
+        reader.flush_plugin();
+
         try {
           reader.clear_bag_interface();
         } catch (const std::runtime_error&) {
@@ -2873,7 +2925,7 @@ TEST_SUITE("extension-BagReader") {
       release.set_value();
       emit.get();
       clear.get();
-      return rejected && status == std::future_status::timeout;
+      return rejected && !reader.fail() && status == std::future_status::timeout;
     });
   }
 
@@ -3339,7 +3391,11 @@ TEST_SUITE("extension-BagReader") {
     verify_vcap_reader_end_time_preserves_submicrosecond_frames();
   }
 
-  TEST_CASE("quitting during the final plugin flush reports interrupted playback") {
+  TEST_CASE("quitting or failing during the final plugin flush reports interrupted playback") {
+    bool fail_output = false;
+    SUBCASE("quit") { fail_output = false; }
+    SUBCASE("output failure") { fail_output = true; }
+
     for (const char* suffix : common_test::kBagSuffixes) {
       ScopedBagPath bag(suffix);
       write_roundtrip_bag(bag.path);
@@ -3351,6 +3407,11 @@ TEST_SUITE("extension-BagReader") {
       reader->bind_bag_interface(plugin);
       reader->register_output_callback([&](const Frame&) {
         CHECK_EQ(plugin->flush_count(), 1);
+
+        if (fail_output) {
+          throw std::runtime_error("output failed");
+        }
+
         CHECK(reader->quit());
       });
       reader->register_finish_callback([&](bool value) { interrupted = value; });
@@ -3364,6 +3425,8 @@ TEST_SUITE("extension-BagReader") {
 
       REQUIRE(reader->wait_for_quit(3000));
       CHECK(interrupted);
+      CHECK_EQ(reader->fail(), fail_output);
+      CHECK_EQ(reader->get_status(), BagReader::kStopped);
     }
   }
 

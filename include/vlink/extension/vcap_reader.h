@@ -121,6 +121,7 @@ class VLINK_EXPORT VCAPReader final : public BagReader {
    * @brief Attaches a @c BagPluginInterface for custom URL or type rewriting.
    *
    * @param bag_interface  Plugin interface instance; pass @c nullptr to detach.
+   * @throw std::runtime_error On a binding conflict, as in @c BagReader::bind_bag_interface().
    */
   void bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) override;
 

@@ -2438,6 +2438,12 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
     }
 
     flush_plugin();
+
+    if VUNLIKELY (read_failed()) {
+      is_interrupted = true;
+      break;
+    }
+
     update_status(kStopped);
 
     impl_->begin_time.store(config.begin_time, std::memory_order_relaxed);
